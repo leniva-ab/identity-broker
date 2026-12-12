@@ -16,6 +16,7 @@ import (
 
 	kms "cloud.google.com/go/kms/apiv1"
 	"cloud.google.com/go/kms/apiv1/kmspb"
+	"github.com/leniva-ab/identity-broker/internal/kwp"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -215,7 +216,7 @@ func (f *fakeKMS) ImportCryptoKeyVersion(_ context.Context, r *kmspb.ImportCrypt
 	if err != nil || len(aesKey) != 32 {
 		return nil, status.Error(codes.InvalidArgument, "cannot unwrap ephemeral key")
 	}
-	der, err := kwpUnwrap(aesKey, wrapped[384:])
+	der, err := kwp.Unwrap(aesKey, wrapped[384:])
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, "cannot unwrap key material: "+err.Error())
 	}

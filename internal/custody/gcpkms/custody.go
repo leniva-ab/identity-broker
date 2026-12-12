@@ -24,6 +24,7 @@ import (
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/gcpx"
+	"github.com/leniva-ab/identity-broker/internal/kwp"
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -368,7 +369,7 @@ func wrapForImport(jobPEM string, pkcs8DER []byte) ([]byte, error) {
 	if len(wrappedAES) != wrappedRSALen {
 		return nil, fmt.Errorf("unexpected wrapped key length %d", len(wrappedAES))
 	}
-	wrappedKey, err := kwpWrap(aesKey, pkcs8DER)
+	wrappedKey, err := kwp.Wrap(aesKey, pkcs8DER)
 	if err != nil {
 		return nil, fmt.Errorf("wrap key material: %w", err)
 	}
