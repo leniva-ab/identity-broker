@@ -21,6 +21,8 @@ const (
 	cacheTTL = 15 * time.Minute
 	// refreshEvery limits how often a cache miss may refetch one installation.
 	refreshEvery = 30 * time.Second
+	// maxJTILen bounds what a token can make the replay store keep.
+	maxJTILen = 256
 )
 
 // Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
@@ -100,6 +102,9 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 		return deny(core.Deny(401, core.ReasonOIDCInvalid).WithErr(err))
 	}
 	owner, cl = claims.RepositoryOwnerID, claimSubset(claims)
+	if len(claims.JTI) > maxJTILen {
+		return deny(core.Deny(401, core.ReasonOIDCInvalid))
+	}
 
 	bundle := s.d.Bundles[claims.RepositoryOwnerID]
 	if s.d.Config == nil || bundle == nil {
@@ -107,6 +112,9 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	}
 	if _, ok := s.d.Config.Owner(claims.RepositoryOwnerID); !ok {
 		return deny(core.Deny(403, core.ReasonOwnerNotTrusted))
+	}
+	if !slices.Contains(policy.Roles, req.Role) {
+		return deny(core.Deny(400, core.ReasonUnknownRole))
 	}
 	if s.d.Config.RoleDisabled(req.Role) {
 		return deny(core.Deny(400, core.ReasonRoleDisabled))

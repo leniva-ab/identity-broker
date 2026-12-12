@@ -65,7 +65,7 @@ func loadBundle(o config.OwnerConfig) (*policy.Bundle, error) {
 // Build returns the router of cfg.Mode over the adapters. Mode "combined" serves the exchange
 // and onboarding routes from one set of adapters.
 func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Handler {
-	hs := server.Handlers{Version: version, BundleSHAs: b.SHAs}
+	hs := server.Handlers{Version: version, BundleSHAs: b.SHAs, Audit: ad.Audit}
 	if cfg.Mode == "onboarding" || cfg.Mode == "combined" {
 		if ad.Slots != nil {
 			for _, o := range cfg.Owners {

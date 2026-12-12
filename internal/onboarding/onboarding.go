@@ -25,6 +25,8 @@ const (
 	stateTTL   = 10 * time.Minute
 	defaultWeb = "https://github.com"
 	nextSuffix = "-next"
+	// maxJTILen bounds what a token can make the replay store keep.
+	maxJTILen = 256
 )
 
 // Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
@@ -92,6 +94,9 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		return deny(core.Deny(401, core.ReasonOIDCInvalid).WithErr(err))
 	}
 	owner, cl = claims.RepositoryOwnerID, claimSubset(claims)
+	if len(claims.JTI) > maxJTILen {
+		return deny(core.Deny(401, core.ReasonOIDCInvalid))
+	}
 
 	bundle := s.d.Bundles[owner]
 	var oc config.OwnerConfig

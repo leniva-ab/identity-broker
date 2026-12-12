@@ -433,6 +433,18 @@ func TestStartDenials(t *testing.T) {
 	}
 }
 
+func TestStartRefusesOversizedJTI(t *testing.T) {
+	f := newFx(t)
+	f.emptySlot("release")
+	_, be := f.start("release", false, func(c map[string]any) { c["jti"] = strings.Repeat("j", 257) })
+	if be == nil || be.Status != 401 || be.Reason != core.ReasonOIDCInvalid {
+		t.Fatalf("long jti: %+v", be)
+	}
+	if _, be := f.start("release", false, func(c map[string]any) { c["jti"] = strings.Repeat("j", 256) }); be != nil {
+		t.Fatalf("256-byte jti: %+v", be)
+	}
+}
+
 func TestAlreadyOnboarded(t *testing.T) {
 	f := newFx(t)
 	f.emptySlot("release")

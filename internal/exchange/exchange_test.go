@@ -525,6 +525,41 @@ func permsEqual(a, b core.Permissions) bool {
 	return true
 }
 
+// An unknown role and an oversized jti are refused before the replay store is touched, so a
+// caller cannot burn a jti or fill the store with keys of its own size.
+func TestExchangeRefusesBeforeReserve(t *testing.T) {
+	f := newFx(t)
+	ctx := context.Background()
+	reserved := func(key string) bool {
+		fresh, err := f.st.Reserve(ctx, "jti", key, f.now.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !fresh
+	}
+
+	_, be, _ := f.exch("nope", func(c map[string]any) { c["jti"] = "unknown-role-jti" }, core.TokenRequest{})
+	if be == nil || be.Reason != core.ReasonUnknownRole || be.Status != 400 {
+		t.Fatalf("unknown role: %v", be)
+	}
+	if reserved("nope/unknown-role-jti") {
+		t.Fatal("unknown role reserved the jti")
+	}
+
+	long := strings.Repeat("j", 257)
+	_, be, _ = f.exch("release", func(c map[string]any) { c["jti"] = long }, core.TokenRequest{})
+	if be == nil || be.Reason != core.ReasonOIDCInvalid || be.Status != 401 {
+		t.Fatalf("long jti: %v", be)
+	}
+	if reserved("release/" + long) {
+		t.Fatal("oversized jti was reserved")
+	}
+	ok := strings.Repeat("j", 256)
+	if _, be, _ = f.exch("release", func(c map[string]any) { c["jti"] = ok }, core.TokenRequest{}); be != nil {
+		t.Fatalf("256-byte jti: %v", be)
+	}
+}
+
 func TestExchangeReplay(t *testing.T) {
 	f := newFx(t)
 	raw := f.token("release", nil)

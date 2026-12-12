@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -41,12 +43,24 @@ type Handlers struct {
 	Webhooks   http.Handler
 	Version    string
 	BundleSHAs []string
+	// Audit receives a deny record for each request the edge rejects before a service sees it.
+	// Optional; the write is best effort.
+	Audit core.AuditLog
+	// Now and NewID default to the wall clock and random IDs.
+	Now   func() time.Time
+	NewID func() string
 }
 
 type srv struct{ h Handlers }
 
 // New returns the router for mode ("exchange", "onboarding" or "combined"). Anything else is 404.
 func New(mode string, h Handlers) http.Handler {
+	if h.Now == nil {
+		h.Now = time.Now
+	}
+	if h.NewID == nil {
+		h.NewID = randomID
+	}
 	s := &srv{h: h}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -90,6 +104,27 @@ func fail(w http.ResponseWriter, be *core.BrokerError) {
 
 func failReason(w http.ResponseWriter, status int, r core.Reason) {
 	fail(w, core.Deny(status, r))
+}
+
+func randomID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// reject answers a request the edge refuses and, when an audit log is wired, records the denial
+// so the caller's audit_id leads somewhere. stage names the check that failed.
+func (s *srv) reject(w http.ResponseWriter, r *http.Request, status int, reason core.Reason, stage string) {
+	be := core.Deny(status, reason)
+	if s.h.Audit != nil {
+		id := s.h.NewID()
+		_ = s.h.Audit.Write(context.WithoutCancel(r.Context()), core.AuditRecord{
+			ID: id, Time: s.h.Now(), Kind: "deny", Decision: "deny", Reason: string(reason),
+			Detail: map[string]any{"stage": stage, "path": r.URL.Path},
+		})
+		be.AuditID = id
+	}
+	fail(w, be)
 }
 
 func unavailable(w http.ResponseWriter) {
@@ -152,12 +187,12 @@ func (s *srv) tokens(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, ok := bearer(r)
 	if !ok {
-		failReason(w, http.StatusUnauthorized, core.ReasonOIDCInvalid)
+		s.reject(w, r, http.StatusUnauthorized, core.ReasonOIDCInvalid, "bearer")
 		return
 	}
 	var body tokenRequest
 	if !decodeStrict(w, r, maxTokenBody, &body) || strings.TrimSpace(body.Role) == "" {
-		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
 		return
 	}
 	res, be := s.h.Exchange.Exchange(r.Context(), raw, core.TokenRequest{
@@ -210,7 +245,7 @@ func (s *srv) onboardStart(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, ok := bearer(r)
 	if !ok {
-		failReason(w, http.StatusUnauthorized, core.ReasonOIDCInvalid)
+		s.reject(w, r, http.StatusUnauthorized, core.ReasonOIDCInvalid, "bearer")
 		return
 	}
 	var body struct {
@@ -218,7 +253,7 @@ func (s *srv) onboardStart(w http.ResponseWriter, r *http.Request) {
 		Rotate bool   `json:"rotate"`
 	}
 	if !decodeStrict(w, r, maxOnboardBody, &body) || strings.TrimSpace(body.Role) == "" {
-		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
 		return
 	}
 	url, be := s.h.Onboarding.Start(r.Context(), raw, body.Role, body.Rotate)
@@ -252,7 +287,7 @@ func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	code, state := q.Get("code"), q.Get("state")
 	if code == "" || state == "" {
-		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "query")
 		return
 	}
 	if be := s.h.Onboarding.Callback(r.Context(), code, state); be != nil {

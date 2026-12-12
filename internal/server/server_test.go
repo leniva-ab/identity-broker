@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/server"
 )
@@ -190,6 +192,44 @@ func TestTokenBodyLimits(t *testing.T) {
 	}
 	if fx.calls != 0 {
 		t.Fatalf("exchange called %d times", fx.calls)
+	}
+}
+
+func TestEdgeRejectionsAreAudited(t *testing.T) {
+	au := memory.NewAudit()
+	h := server.New("combined", server.Handlers{
+		Exchange: &fakeExchange{}, Onboarding: &fakeOnboard{}, Audit: au,
+		NewID: func() string { return "edge-" + strconv.Itoa(len(au.Records())+1) },
+	})
+	cases := []struct {
+		name, method, path, body string
+		hdr                      map[string]string
+		status                   int
+		reason                   string
+	}{
+		{"tokens no bearer", "POST", "/v1/tokens", `{"role":"r"}`, nil, 401, "OIDC_INVALID"},
+		{"tokens bad body", "POST", "/v1/tokens", `nope`, bearer, 400, "BAD_REQUEST"},
+		{"onboarding no bearer", "POST", "/v1/apps/onboarding", `{"role":"r"}`, nil, 401, "OIDC_INVALID"},
+		{"onboarding bad body", "POST", "/v1/apps/onboarding", `{}`, bearer, 400, "BAD_REQUEST"},
+		{"callback no code", "GET", "/v1/apps/callback", ``, nil, 400, "BAD_REQUEST"},
+	}
+	for i, c := range cases {
+		w := do(h, c.method, c.path, c.body, c.hdr)
+		var body struct{ Reason, AuditID string }
+		if err := json.Unmarshal(w.Body.Bytes(), &struct {
+			Reason  *string `json:"reason"`
+			AuditID *string `json:"audit_id"`
+		}{&body.Reason, &body.AuditID}); err != nil {
+			t.Fatal(err)
+		}
+		recs := au.Records()
+		if w.Code != c.status || body.Reason != c.reason || body.AuditID == "" || len(recs) != i+1 {
+			t.Fatalf("%s: %d %+v records=%d", c.name, w.Code, body, len(recs))
+		}
+		last := recs[i]
+		if last.ID != body.AuditID || last.Kind != "deny" || last.Decision != "deny" || last.Reason != c.reason {
+			t.Fatalf("%s: audit record %+v", c.name, last)
+		}
 	}
 }
 
