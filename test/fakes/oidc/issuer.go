@@ -14,8 +14,14 @@ import (
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
-	"testing"
 )
+
+// TB is the part of testing.TB the issuer uses, so the compose fakes binary can run it without a test.
+type TB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+	Cleanup(func())
+}
 
 type key struct {
 	kid  string
@@ -27,7 +33,7 @@ type Issuer struct {
 	URL     string
 	JWKSURL string
 
-	t    testing.TB
+	t    TB
 	fail atomic.Bool
 	srv  *httptest.Server
 	hits atomic.Int64
@@ -39,17 +45,29 @@ type Issuer struct {
 }
 
 // NewIssuer starts the issuer; the server stops with t.Cleanup.
-func NewIssuer(t testing.TB) *Issuer {
+func NewIssuer(t TB) *Issuer {
 	t.Helper()
-	i := &Issuer{t: t}
-	i.addKey()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/jwks", i.serveJWKS)
-	i.srv = httptest.NewServer(mux)
+	i := NewStandalone(t, "")
+	i.srv = httptest.NewServer(i.Handler())
 	t.Cleanup(i.srv.Close)
 	i.URL = i.srv.URL
 	i.JWKSURL = i.srv.URL + "/.well-known/jwks"
 	return i
+}
+
+// NewStandalone makes an issuer that serves nothing itself: the caller mounts Handler and
+// says under which URL it is reachable.
+func NewStandalone(t TB, url string) *Issuer {
+	i := &Issuer{t: t, URL: url, JWKSURL: url + "/.well-known/jwks"}
+	i.addKey()
+	return i
+}
+
+// Handler serves the JWKS.
+func (i *Issuer) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/jwks", i.serveJWKS)
+	return mux
 }
 
 func (i *Issuer) addKey() {

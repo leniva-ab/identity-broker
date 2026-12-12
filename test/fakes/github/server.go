@@ -20,11 +20,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
 )
+
+// TB is the part of testing.TB the fake uses, so the compose fakes binary can run it without a test.
+type TB interface {
+	Cleanup(func())
+}
 
 // Request is one recorded request. Auth header values are never kept.
 type Request struct {
@@ -59,7 +63,6 @@ const maxCommits = 250
 type Server struct {
 	URL string
 
-	t   testing.TB
 	srv *httptest.Server
 
 	mu         sync.Mutex
@@ -87,19 +90,28 @@ type Server struct {
 }
 
 // New starts a fake GitHub that is closed with the test.
-func New(t testing.TB) *Server {
-	s := &Server{
-		t: t, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
+func New(t TB) *Server {
+	s := NewStandalone("")
+	s.srv = httptest.NewServer(s.Handler())
+	s.URL = s.srv.URL
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// NewStandalone makes a fake that serves nothing itself: the caller mounts Handler and gives
+// the URL clients reach it under, which the pagination links use.
+func NewStandalone(url string) *Server {
+	return &Server{
+		URL: url, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
 		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
 		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{},
 		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, branches: map[string]string{}, runs: map[string]int64{}, tokens: map[string]*issued{},
 		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
 	}
-	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
-	s.URL = s.srv.URL
-	t.Cleanup(s.srv.Close)
-	return s
 }
+
+// Handler serves the fake GitHub API.
+func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }
 
 // TrustAppKey registers the public key that App appID's JWTs must verify against.
 func (s *Server) TrustAppKey(appID int64, pub *rsa.PublicKey) {
