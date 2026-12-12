@@ -70,12 +70,50 @@ func TestServeRejectsBadBundle(t *testing.T) {
 	}
 }
 
-func TestServeCloudAdaptersNotBuilt(t *testing.T) {
+func TestServeAWSNeedsAWSSection(t *testing.T) {
 	bp, sha := buildBundle(t)
 	t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
 	code, _, errs := exec("serve")
-	if code != 1 || !strings.Contains(errs, "cloud adapter not built yet") {
+	if code != 1 || !strings.Contains(errs, "aws.") || !strings.Contains(errs, "required") {
 		t.Fatalf("aws: code=%d err=%q", code, errs)
+	}
+}
+
+func TestServeAWSRefusesEndpointOverride(t *testing.T) {
+	bp, sha := buildBundle(t)
+	for _, env := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_DYNAMODB"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
+			t.Setenv(env, "https://127.0.0.1:1")
+			code, _, errs := exec("serve")
+			if code != 1 || !strings.Contains(errs, env) || !strings.Contains(errs, "refusing") {
+				t.Fatalf("code=%d err=%q", code, errs)
+			}
+			// With the explicit opt-in the guard passes and the next check (aws section) speaks.
+			t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
+			code, _, errs = exec("serve")
+			if code != 1 || strings.Contains(errs, "refusing") || !strings.Contains(errs, "aws.region") {
+				t.Fatalf("with opt-in: code=%d err=%q", code, errs)
+			}
+		})
+	}
+}
+
+func TestServeAWSRefusesConfigEndpoint(t *testing.T) {
+	bp, sha := buildBundle(t)
+	cfg := writeConfig(t, "aws", bp, sha)
+	base, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := "\naws:\n  region: us-east-1\n  table: t\n  log_group: g\n  endpoint: https://127.0.0.1:1\n"
+	if err := os.WriteFile(cfg, append(base, extra...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IBROKER_CONFIG", cfg)
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "aws.endpoint") || !strings.Contains(errs, "refusing") {
+		t.Fatalf("code=%d err=%q", code, errs)
 	}
 }
 

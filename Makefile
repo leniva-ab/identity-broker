@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp
+.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -36,4 +36,19 @@ FIRESTORE_PORT ?= 8080
 test-emulators-gcp:
 	$(COMPOSE) up -d --wait --wait-timeout 180 firestore
 	@status=0; FIRESTORE_EMULATOR_HOST=127.0.0.1:$(FIRESTORE_PORT) go test -tags emulator -count=1 ./internal/store/firestore/... || status=$$?; \
+	$(COMPOSE) down; exit $$status
+
+AWS_EMULATOR_PORT ?= 9297
+
+# Builds and starts the AWS emulator, then runs the emulator-tagged tests with dummy random
+# credentials, no shared AWS config and the emulator's CA; it always tears the emulator down.
+# The SDK clients also get an explicit emulator endpoint, so nothing here can reach real AWS.
+test-emulators-aws:
+	$(COMPOSE) up -d --build --wait --wait-timeout 300 aws
+	@status=0; { mkdir -p bin && \
+	$(COMPOSE) cp aws:/home/emulator/.aws/emulator/$(AWS_EMULATOR_PORT)/ca.pem bin/aws-emulator-ca.pem && \
+	env -u AWS_PROFILE -u AWS_SESSION_TOKEN AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+	  AWS_ACCESS_KEY_ID="$$(openssl rand -hex 10)" AWS_SECRET_ACCESS_KEY="$$(openssl rand -hex 20)" \
+	  AWS_CA_BUNDLE="$(CURDIR)/bin/aws-emulator-ca.pem" IBROKER_TEST_AWS_ENDPOINT=https://127.0.0.1:$(AWS_EMULATOR_PORT) \
+	  go test -race -tags emulator -count=1 ./internal/store/dynamodb/... ./internal/custody/awskms/... ./internal/secrets/awssm/... ./internal/audit/aws/...; } || status=$$?; \
 	$(COMPOSE) down; exit $$status

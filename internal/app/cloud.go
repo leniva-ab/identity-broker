@@ -5,14 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	auditaws "github.com/leniva-ab/identity-broker/internal/audit/aws"
 	auditgcp "github.com/leniva-ab/identity-broker/internal/audit/gcp"
 	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
+	"github.com/leniva-ab/identity-broker/internal/awsx"
 	"github.com/leniva-ab/identity-broker/internal/config"
+	custodyaws "github.com/leniva-ab/identity-broker/internal/custody/awskms"
 	custodyfake "github.com/leniva-ab/identity-broker/internal/custody/fake"
 	custodykms "github.com/leniva-ab/identity-broker/internal/custody/gcpkms"
+	secretsaws "github.com/leniva-ab/identity-broker/internal/secrets/awssm"
 	secretsgcp "github.com/leniva-ab/identity-broker/internal/secrets/gcpsm"
 	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
+	storeddb "github.com/leniva-ab/identity-broker/internal/store/dynamodb"
 	storefs "github.com/leniva-ab/identity-broker/internal/store/firestore"
 	storemem "github.com/leniva-ab/identity-broker/internal/store/memory"
 )
@@ -28,8 +34,10 @@ func CloudAdapters(ctx context.Context, cfg *config.Config) (Adapters, error) {
 			Secrets: secretsmem.NewSecrets(), Slots: c}, nil
 	case "gcp":
 		return buildGCP(ctx, cfg.GCP)
+	case "aws":
+		return buildAWS(ctx, cfg.AWS)
 	}
-	return Adapters{}, fmt.Errorf("cloud %q: cloud adapter not built yet", cfg.Cloud)
+	return Adapters{}, fmt.Errorf("cloud %q: no such adapter", cfg.Cloud)
 }
 
 // emulatorEnv are the variables that make the Google SDKs talk to a local emulator without credentials.
@@ -79,4 +87,44 @@ func buildGCP(ctx context.Context, g config.GCPConfig) (Adapters, error) {
 		return Adapters{}, err
 	}
 	return Adapters{Custody: kc, Store: st, Audit: au, Secrets: sm}, nil
+}
+
+// checkNoAWSEndpoint stops a production start that would send AWS calls to a custom endpoint.
+func checkNoAWSEndpoint(a config.AWSConfig) error {
+	if os.Getenv("IBROKER_ALLOW_EMULATOR") == "1" {
+		return nil
+	}
+	if a.Endpoint != "" {
+		return errors.New("aws.endpoint is set; refusing to use an emulator on aws (set IBROKER_ALLOW_EMULATOR=1 to allow)")
+	}
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AWS_ENDPOINT_URL") && v != "" {
+			return fmt.Errorf("%s is set; refusing to use an emulator on aws (set IBROKER_ALLOW_EMULATOR=1 to allow)", k)
+		}
+	}
+	return nil
+}
+
+func buildAWS(ctx context.Context, a config.AWSConfig) (Adapters, error) {
+	if err := checkNoAWSEndpoint(a); err != nil {
+		return Adapters{}, err
+	}
+	for _, f := range []struct{ name, v string }{{"aws.region", a.Region}, {"aws.table", a.Table}, {"aws.log_group", a.LogGroup}} {
+		if f.v == "" {
+			return Adapters{}, fmt.Errorf("%s is required when cloud is aws", f.name)
+		}
+	}
+	stream := a.LogStream
+	if stream == "" {
+		stream = "ibroker-audit"
+	}
+	sdk, err := awsx.NewConfig(ctx, a.Region, a.Endpoint)
+	if err != nil {
+		return Adapters{}, err
+	}
+	return Adapters{
+		Custody: custodyaws.New(sdk), Store: storeddb.New(sdk, a.Table),
+		Audit: auditaws.New(sdk, a.LogGroup, stream), Secrets: secretsaws.New(sdk),
+	}, nil
 }

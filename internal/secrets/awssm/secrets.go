@@ -1,0 +1,80 @@
+// Package awssm is a core.SecretStore on AWS Secrets Manager.
+package awssm
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/leniva-ab/identity-broker/internal/awsx"
+	"github.com/leniva-ab/identity-broker/internal/core"
+)
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+
+// Store implements core.SecretStore. A name is the secret name; Put adds a version and Get
+// reads the AWSCURRENT one.
+type Store struct {
+	client *secretsmanager.Client
+}
+
+var _ core.SecretStore = (*Store)(nil)
+
+// New creates a Store from an SDK config.
+func New(cfg aws.Config) *Store { return NewWithClient(secretsmanager.NewFromConfig(cfg)) }
+
+// NewWithClient wraps an existing client.
+func NewWithClient(c *secretsmanager.Client) *Store { return &Store{client: c} }
+
+func checkName(name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("invalid secret name %q", name)
+	}
+	return nil
+}
+
+func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
+	}
+	out, err := s.client.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{
+		SecretId: aws.String(name), VersionStage: aws.String("AWSCURRENT"),
+	})
+	if awsx.Code(err) == "ResourceNotFoundException" {
+		return nil, fmt.Errorf("secret %q: %w", name, core.ErrNotFound)
+	}
+	if err != nil {
+		return nil, awsx.Wrap("secrets manager get", err)
+	}
+	if out.SecretBinary != nil {
+		return append([]byte(nil), out.SecretBinary...), nil
+	}
+	return []byte(aws.ToString(out.SecretString)), nil
+}
+
+func (s *Store) Put(ctx context.Context, name string, value []byte) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	put := func() error {
+		_, err := s.client.PutSecretValue(ctx, &secretsmanager.PutSecretValueInput{
+			SecretId: aws.String(name), SecretBinary: value,
+		})
+		return err
+	}
+	err := put()
+	if awsx.Code(err) == "ResourceNotFoundException" {
+		_, cerr := s.client.CreateSecret(ctx, &secretsmanager.CreateSecretInput{Name: aws.String(name), SecretBinary: value})
+		switch {
+		case cerr == nil:
+			return nil
+		case awsx.Code(cerr) == "ResourceExistsException":
+			err = put() // another writer created it first
+		default:
+			return awsx.Wrap("secrets manager create", cerr)
+		}
+	}
+	return awsx.Wrap("secrets manager put", err)
+}

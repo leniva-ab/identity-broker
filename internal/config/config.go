@@ -28,6 +28,7 @@ type Config struct {
 	JWKSURL           string        `yaml:"jwks_url"`
 	DepsAuthorUserIDs []int64       `yaml:"deps_author_user_ids"`
 	GCP               GCPConfig     `yaml:"gcp"`
+	AWS               AWSConfig     `yaml:"aws"`
 }
 
 // GCPConfig places the GCP adapters; ibroker serve checks it when cloud is gcp.
@@ -37,6 +38,17 @@ type GCPConfig struct {
 	KeyRing         string `yaml:"key_ring"`
 	FirestorePrefix string `yaml:"firestore_prefix"`
 	LogName         string `yaml:"log_name"`
+}
+
+// AWSConfig places the AWS adapters; ibroker serve checks it when cloud is aws. The KMS keys
+// are found by the alias alias/<key_ref>, so they need no setting here.
+type AWSConfig struct {
+	Region    string `yaml:"region"`
+	Table     string `yaml:"table"`
+	LogGroup  string `yaml:"log_group"`
+	LogStream string `yaml:"log_stream"`
+	// Endpoint overrides every service endpoint; it is for emulators and needs IBROKER_ALLOW_EMULATOR=1.
+	Endpoint string `yaml:"endpoint"`
 }
 
 type OwnerConfig struct {
