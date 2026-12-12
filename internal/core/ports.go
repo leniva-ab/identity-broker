@@ -61,14 +61,23 @@ type PullRequest struct {
 	Draft                                    bool
 }
 
+// PRCommit is one commit of a pull request. A zero CommitterID means GitHub linked no account.
+type PRCommit struct {
+	SHA                   string
+	AuthorID, CommitterID int64
+	Verified              bool
+	VerificationReason    string
+}
+
 type PRFile struct{ Filename, Status, Patch string }
 
 type PRAPI interface {
 	GetPullRequest(ctx context.Context, token, repoFullName string, number int) (PullRequest, error)
 	// ListPRFiles paginates; more than 3000 files is an error.
 	ListPRFiles(ctx context.Context, token, repoFullName string, number int) ([]PRFile, error)
-	// ListPRCommitAuthorIDs fails closed on a commit without a GitHub author.
-	ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName string, number int) ([]int64, error)
+	// ListPRCommits fails closed on a commit without a GitHub author and on a list that
+	// may be truncated (250 or more commits).
+	ListPRCommits(ctx context.Context, token, repoFullName string, number int) ([]PRCommit, error)
 	Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error
 	EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error
 }

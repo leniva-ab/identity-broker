@@ -15,6 +15,10 @@ func TestVersions(t *testing.T) {
 		want     bool
 	}{
 		{"1.2.3", "1.2.4", true},
+		{"0.0.1", "0.0.2", false},
+		{"v0.0.1", "v0.0.1", false},
+		{"0.0.0", "0.0.1", false},
+		{"0.1.0", "0.1.1", true},
 		{"v1.2.3", "v1.3.0", true},
 		{"v1.2.3", "v1.3.9+incompatible", true},
 		{"1.2.3", "2.0.0", false},
@@ -46,6 +50,13 @@ func TestVersions(t *testing.T) {
 	}
 }
 
+const (
+	goSumOK = "@@ -1,2 +1,4 @@\n github.com/x/y v1.2.2 h1:abc=\n-github.com/x/y v1.2.3 h1:abc=\n-github.com/x/y v1.2.3/go.mod h1:abc=\n+github.com/x/y v1.2.4 h1:abc=\n+github.com/x/y v1.2.4/go.mod h1:abc=\n"
+	lockOK  = "@@ -1,2 +1,2 @@\n-      \"version\": \"1.2.3\",\n+      \"version\": \"1.2.4\",\n-      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.3.tgz\",\n+      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.4.tgz\",\n+      \"integrity\": \"sha512-abc+/def==\"\n"
+)
+
+var npmOK = patch("@@ -3,7 +3,7 @@", "   \"dependencies\": {", "-    \"left-pad\": \"^1.2.3\",", "+    \"left-pad\": \"^1.2.4\",")
+
 func patch(lines ...string) string { return strings.Join(lines, "\n") + "\n" }
 
 func TestParseBumps(t *testing.T) {
@@ -57,7 +68,7 @@ func TestParseBumps(t *testing.T) {
 		want    []webhook.Bump
 		wantErr bool
 	}{
-		{name: "go.mod bump", files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Patch: "+garbage"}},
+		{name: "go.mod bump", files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Patch: goSumOK}},
 			want: []webhook.Bump{{Ecosystem: "go", Package: "github.com/x/y", From: "v1.2.3", To: "v1.2.4"}}},
 		{name: "go.mod in subdir with indirect comment and single-line require", files: []core.PRFile{{Filename: "svc/go.mod", Patch: patch(
 			"@@ -1,3 +1,3 @@", "-require github.com/a/b v1.0.0 // indirect", "+require github.com/a/b v1.1.0 // indirect")}},
@@ -73,10 +84,10 @@ func TestParseBumps(t *testing.T) {
 		{name: "go.mod empty patch", wantErr: true, files: []core.PRFile{{Filename: "go.mod"}}},
 		{name: "package.json caret", files: []core.PRFile{{Filename: "package.json", Patch: patch(
 			"@@ -3,7 +3,7 @@", "   \"dependencies\": {", "-    \"left-pad\": \"^1.2.3\",", "+    \"left-pad\": \"^1.2.4\",", "     \"b\": \"1.0.0\"", "   }")},
-			{Filename: "package-lock.json", Patch: "+whatever"}},
+			{Filename: "package-lock.json", Patch: lockOK}},
 			want: []webhook.Bump{{Ecosystem: "npm", Package: "left-pad", From: "1.2.3", To: "1.2.4"}}},
 		{name: "package.json scoped tilde exact", files: []core.PRFile{{Filename: "web/package.json", Patch: patch(
-			"@@ -3,7 +3,7 @@", "-    \"@scope/pkg\": \"~2.0.1\"", "+    \"@scope/pkg\": \"~2.0.2\"", "-    \"x\": \"3.1.0\"", "+    \"x\": \"3.2.0\"")}},
+			"@@ -3,7 +3,7 @@", "   \"devDependencies\": {", "-    \"@scope/pkg\": \"~2.0.1\"", "+    \"@scope/pkg\": \"~2.0.2\"", "-    \"x\": \"3.1.0\"", "+    \"x\": \"3.2.0\"")}},
 			want: []webhook.Bump{{Ecosystem: "npm", Package: "@scope/pkg", From: "2.0.1", To: "2.0.2"}, {Ecosystem: "npm", Package: "x", From: "3.1.0", To: "3.2.0"}}},
 		{name: "package.json git ref", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
 			"-    \"a\": \"^1.0.0\"", "+    \"a\": \"github:evil/a#main\"")}}},
@@ -98,6 +109,37 @@ func TestParseBumps(t *testing.T) {
 			"   \"scripts\": {", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"")}}},
 		{name: "package.json unpaired", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
 			"+    \"new\": \"1.0.0\"")}}},
+		{name: "go.sum other module", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Patch: "+github.com/evil/z v1.0.0 h1:abc="}}},
+		{name: "go.sum other version", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Patch: "+github.com/x/y v1.9.9 h1:abc="}}},
+		{name: "go.sum junk", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Patch: "+x"}}},
+		{name: "go.sum in another directory", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "other/go.sum", Patch: goSumOK}}},
+		{name: "go.sum renamed", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "x/go.sum", Status: "renamed", Patch: goSumOK}}},
+		{name: "go.sum added", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum", Status: "added", Patch: goSumOK}}},
+		{name: "manifest renamed", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Status: "renamed", Patch: goMod}}},
+		{name: "workflow removed", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "package-lock.json", Status: "removed", Patch: ""}}},
+		{name: "lock without manifest in dir", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "package-lock.json", Patch: lockOK}}},
+		{name: "lock foreign host", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "registry.npmjs.org", "evil.example")}}},
+		{name: "lock userinfo trick", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "https://registry.npmjs.org/", "https://registry.npmjs.org@evil.example/")}}},
+		{name: "lock http", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "https://", "http://")}}},
+		{name: "lock other key", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: "+      \"hasInstallScript\": true"}}},
+		{name: "lock new package object", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: "+    \"node_modules/evil\": {"}}},
+		{name: "lock valid", files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: lockOK}},
+			want: []webhook.Bump{{Ecosystem: "npm", Package: "left-pad", From: "1.2.3", To: "1.2.4"}}},
+		{name: "overrides section", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"   \"overrides\": {", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"")}}},
+		{name: "section header not visible", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"@@ -9,3 +9,3 @@", "     \"b\": \"1.0.0\",", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"")}}},
+		{name: "section closed before change", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"   \"dependencies\": {", "   },", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"")}}},
+		{name: "nested dependencies key", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"     \"dependencies\": {", "-      \"a\": \"1.0.0\"", "+      \"a\": \"1.0.1\"")}}},
+		{name: "entry too deep", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"   \"dependencies\": {", "-      \"a\": \"1.0.0\"", "+      \"a\": \"1.0.1\"")}}},
+		{name: "structural line added", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"   \"dependencies\": {", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"", "+  },", "+  \"scripts\": {")}}},
+		{name: "section switched by context", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(
+			"   \"dependencies\": {", "   },", "   \"engines\": {", "-    \"node\": \"20.0.0\"", "+    \"node\": \"20.1.0\"")}}},
+		{name: "unknown package manifest", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "yarn.lock", Patch: "+x"}}},
 		{name: "lock files only", wantErr: true, files: []core.PRFile{{Filename: "go.sum", Patch: "+x"}, {Filename: "package-lock.json", Patch: "+x"}}},
 		{name: "no files", wantErr: true},
 		{name: "other file", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "main.go", Patch: "+package main"}}},
@@ -105,6 +147,11 @@ func TestParseBumps(t *testing.T) {
 		{name: "lookalike basename", wantErr: true, files: []core.PRFile{{Filename: "go.mod.bak", Patch: goMod}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			for i := range c.files {
+				if c.files[i].Status == "" {
+					c.files[i].Status = "modified"
+				}
+			}
 			got, err := webhook.ParseBumps(c.files)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err=%v, wantErr=%v", err, c.wantErr)

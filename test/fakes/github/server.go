@@ -49,8 +49,11 @@ const maxFiles = 3000
 type pullRequest struct {
 	pr      core.PullRequest
 	files   []core.PRFile
-	authors []int64
+	commits []core.PRCommit
 }
+
+// maxCommits mirrors GitHub, which silently truncates the pull request commits list.
+const maxCommits = 250
 
 // Server is the fake. Create it with New.
 type Server struct {
@@ -123,11 +126,24 @@ func (s *Server) SetRepoEmpty(repoFullName string, empty bool) {
 	s.empty[repoFullName] = empty
 }
 
-// AddPR stores a pull request with its files and commit author IDs (0 = null author).
+// AddPR stores a pull request with its files and commit author IDs (0 = null author). Each
+// commit is verified, with the author as committer; SetPRCommits replaces them.
 func (s *Server) AddPR(repoFullName string, pr core.PullRequest, files []core.PRFile, commitAuthorIDs []int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prs[prKey(repoFullName, pr.Number)] = &pullRequest{pr, files, commitAuthorIDs}
+	commits := make([]core.PRCommit, len(commitAuthorIDs))
+	for i, id := range commitAuthorIDs {
+		commits[i] = core.PRCommit{SHA: "c" + strconv.Itoa(i) + "-" + strconv.FormatInt(id, 10), AuthorID: id, CommitterID: id,
+			Verified: true, VerificationReason: "valid"}
+	}
+	s.prs[prKey(repoFullName, pr.Number)] = &pullRequest{pr, files, commits}
+}
+
+// SetPRCommits replaces the commits of a stored pull request (author or committer 0 = null).
+func (s *Server) SetPRCommits(repoFullName string, number int, commits []core.PRCommit) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prs[prKey(repoFullName, number)].commits = commits
 }
 
 // SetRules sets the rule types that apply to a branch.
@@ -497,14 +513,19 @@ func (s *Server) prCommits(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	lo, hi := s.page(w, r, len(p.authors))
+	commits := p.commits[:min(len(p.commits), maxCommits)]
+	lo, hi := s.page(w, r, len(commits))
 	out := []map[string]any{}
-	for _, id := range p.authors[lo:hi] {
-		c := map[string]any{"sha": "c" + strconv.FormatInt(id, 10), "author": nil}
-		if id != 0 {
-			c["author"] = map[string]any{"id": id}
+	for _, c := range commits[lo:hi] {
+		m := map[string]any{"sha": c.SHA, "author": nil, "committer": nil,
+			"commit": map[string]any{"verification": map[string]any{"verified": c.Verified, "reason": c.VerificationReason}}}
+		if c.AuthorID != 0 {
+			m["author"] = map[string]any{"id": c.AuthorID}
 		}
-		out = append(out, c)
+		if c.CommitterID != 0 {
+			m["committer"] = map[string]any{"id": c.CommitterID}
+		}
+		out = append(out, m)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

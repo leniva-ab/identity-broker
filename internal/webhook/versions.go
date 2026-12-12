@@ -4,8 +4,10 @@ package webhook
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,7 +40,8 @@ func IsPatchOrMinor(from, to string) bool {
 	if !ok1 || !ok2 || f[0] != t[0] {
 		return false
 	}
-	if f[0] == 0 && f[1] != t[1] {
+	// 0.y.z releases may break on any change, so nothing under 0.0 and no 0.y minor counts.
+	if f[0] == 0 && (f[1] == 0 || f[1] != t[1]) {
 		return false
 	}
 	return t[1] > f[1] || (t[1] == f[1] && t[2] > f[2])
@@ -64,32 +67,115 @@ func parseSemver(v string) ([3]uint64, bool) {
 	return out, true
 }
 
-// ParseBumps reads the dependency changes of a pull request's files. Any file other than
-// a manifest or lock file, and any manifest change that is not a plain version bump, is an error.
+// ParseBumps reads the dependency changes of a pull request's files. Every file must be
+// modified in place and be a manifest or a lock file next to a bumped manifest. Manifest
+// changes must be plain version bumps; lock file changes must stay within the bumped modules
+// and the npm registry. Anything else is an error.
 func ParseBumps(files []core.PRFile) ([]Bump, error) {
 	var out []Bump
+	goDirs := map[string]map[string][]string{} // go.mod dir -> module -> old and new versions
+	npmDirs := map[string]bool{}
+	var locks []core.PRFile
 	for _, f := range files {
-		var bumps []Bump
-		var err error
+		if f.Status != "modified" {
+			return nil, fmt.Errorf("%s: status %q", f.Filename, f.Status)
+		}
+		dir := path.Dir(f.Filename)
 		switch path.Base(f.Filename) {
 		case "go.sum", "package-lock.json":
-			continue
+			locks = append(locks, f)
 		case "go.mod":
-			bumps, err = parseGoMod(f.Patch)
+			bumps, err := parseGoMod(f.Patch)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.Filename, err)
+			}
+			mods := map[string][]string{}
+			for _, b := range bumps {
+				mods[b.Package] = append(mods[b.Package], b.From, b.To)
+			}
+			goDirs[dir] = mods
+			out = append(out, bumps...)
 		case "package.json":
-			bumps, err = parsePackageJSON(f.Patch)
+			bumps, err := parsePackageJSON(f.Patch)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", f.Filename, err)
+			}
+			npmDirs[dir] = true
+			out = append(out, bumps...)
 		default:
 			return nil, fmt.Errorf("%s is not a dependency file", f.Filename)
 		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Filename, err)
-		}
-		out = append(out, bumps...)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no dependency bump")
 	}
+	for _, f := range locks {
+		dir := path.Dir(f.Filename)
+		var err error
+		if path.Base(f.Filename) == "go.sum" {
+			mods, ok := goDirs[dir]
+			if !ok {
+				return nil, fmt.Errorf("%s: no bumped go.mod beside it", f.Filename)
+			}
+			err = checkGoSum(f.Patch, mods)
+		} else {
+			if !npmDirs[dir] {
+				return nil, fmt.Errorf("%s: no bumped package.json beside it", f.Filename)
+			}
+			err = checkPackageLock(f.Patch)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Filename, err)
+		}
+	}
 	return out, nil
+}
+
+var (
+	goSumRe     = regexp.MustCompile(`^(\S+) (v\S+?)(/go\.mod)? h1:[A-Za-z0-9+/]+={0,2}$`)
+	lockKeyRe   = regexp.MustCompile(`^\s*"(version|resolved|integrity)"\s*:\s*"([^"]*)"\s*,?\s*$`)
+	integrityRe = regexp.MustCompile(`^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}$`)
+)
+
+// checkGoSum allows only hashes of the bumped modules at their old or new version.
+func checkGoSum(patch string, mods map[string][]string) error {
+	for _, line := range strings.Split(patch, "\n") {
+		if line == "" || (line[0] != '+' && line[0] != '-') {
+			continue
+		}
+		m := goSumRe.FindStringSubmatch(strings.TrimSpace(line[1:]))
+		if m == nil || !slices.Contains(mods[m[1]], m[2]) {
+			return fmt.Errorf("unexpected go.sum change %q", strings.TrimSpace(line[1:]))
+		}
+	}
+	return nil
+}
+
+// checkPackageLock allows only version, resolved and integrity values, resolved from the npm registry.
+func checkPackageLock(patch string) error {
+	for _, line := range strings.Split(patch, "\n") {
+		if line == "" || (line[0] != '+' && line[0] != '-') {
+			continue
+		}
+		m := lockKeyRe.FindStringSubmatch(line[1:])
+		if m == nil {
+			return fmt.Errorf("unexpected package-lock.json change %q", strings.TrimSpace(line[1:]))
+		}
+		ok := false
+		switch m[1] {
+		case "version":
+			ok = npmVerRe.MatchString(m[2])
+		case "integrity":
+			ok = integrityRe.MatchString(m[2])
+		case "resolved":
+			u, err := url.Parse(m[2])
+			ok = err == nil && u.Scheme == "https" && u.Host == "registry.npmjs.org" && u.User == nil
+		}
+		if !ok {
+			return fmt.Errorf("package-lock.json: bad %s value", m[1])
+		}
+	}
+	return nil
 }
 
 type change struct{ from, to []string }
@@ -147,37 +233,45 @@ func parseGoMod(patch string) ([]Bump, error) {
 	return pairBumps("go", order, m)
 }
 
+// parsePackageJSON accepts only `"name": "<range>"` pair lines, and only inside a dependency
+// section at depth 1 whose header is visible in the patch's context lines. The indentation
+// pins the depth: the header sits one indent unit deep and its entries two.
 func parsePackageJSON(patch string) ([]Bump, error) {
 	m := map[string]*change{}
 	var order []string
-	section := ""
+	var header string // indentation of the visible dependency header, "" when none
 	for _, line := range strings.Split(patch, "\n") {
-		if line == "" || strings.HasPrefix(line, "@@") || strings.HasPrefix(line, `\`) {
+		if line == "" || strings.HasPrefix(line, `\`) {
+			continue
+		}
+		if strings.HasPrefix(line, "@@") {
+			header = ""
 			continue
 		}
 		kind, body := line[0], line[1:]
-		if kind != '+' && kind != '-' && kind != ' ' {
+		switch kind {
+		case ' ':
+			if o := npmOpenRe.FindStringSubmatch(body); o != nil {
+				header = ""
+				if ind := body[:len(body)-len(strings.TrimLeft(body, " \t"))]; npmDepSections[o[1]] && (ind == "  " || ind == "    " || ind == "\t") {
+					header = ind
+				}
+			} else if npmEndRe.MatchString(body) {
+				header = ""
+			}
+			continue
+		case '+', '-':
+		default:
 			return nil, errors.New("malformed patch")
 		}
-		if o := npmOpenRe.FindStringSubmatch(body); o != nil {
-			section = o[1]
-			continue
-		}
-		if npmEndRe.MatchString(body) {
-			section = ""
-			continue
-		}
-		if kind == ' ' {
-			continue
-		}
 		d := npmDepRe.FindStringSubmatch(body)
-		if d == nil {
-			if strings.TrimSpace(body) == "" {
-				continue
-			}
+		if d == nil || header == "" {
 			return nil, fmt.Errorf("unsupported package.json change %q", strings.TrimSpace(body))
 		}
-		if (section != "" && !npmDepSections[section]) || !npmNameRe.MatchString(d[1]) || !npmVerRe.MatchString(strings.TrimLeft(d[2], "^~=")) {
+		if ind := body[:len(body)-len(strings.TrimLeft(body, " \t"))]; ind != header+header {
+			return nil, fmt.Errorf("%s: not directly inside a dependency section", d[1])
+		}
+		if !npmNameRe.MatchString(d[1]) || !npmVerRe.MatchString(strings.TrimLeft(d[2], "^~=")) {
 			return nil, fmt.Errorf("%s: not a plain version range", d[1])
 		}
 		record(m, &order, d[1], d[2], kind == '+')

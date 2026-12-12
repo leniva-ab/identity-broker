@@ -10,6 +10,9 @@ import (
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
+// webFlowUserID is GitHub's web-flow user, the committer of commits made in the web UI.
+const webFlowUserID = 19864447
+
 var (
 	readPerms    = core.Permissions{"pull_requests": "read", "contents": "read"}
 	approvePerms = core.Permissions{"pull_requests": "write"}
@@ -91,17 +94,21 @@ func (rt *Router) deps(ctx context.Context, d delivery) {
 		deny("author")
 		return
 	}
-	authors, err := rt.d.SCM.ListPRCommitAuthorIDs(ctx, read, repo, number)
+	commits, err := rt.d.SCM.ListPRCommits(ctx, read, repo, number)
 	if err != nil {
 		fail("api", err)
 		return
 	}
-	if len(authors) == 0 {
+	if len(commits) == 0 {
 		deny("commits")
 		return
 	}
-	for _, a := range authors {
-		if a != pr.AuthorID {
+	// A writer can push with the bot's noreply email as author, so authorship alone proves
+	// nothing: every commit must carry a valid signature and be committed by the bot or by
+	// GitHub's web-flow (a rebase or update-branch click).
+	for _, c := range commits {
+		if c.AuthorID != pr.AuthorID || !c.Verified || c.VerificationReason != "valid" ||
+			(c.CommitterID != pr.AuthorID && c.CommitterID != webFlowUserID) {
 			deny("commits")
 			return
 		}

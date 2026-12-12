@@ -236,7 +236,7 @@ func TestInvalidIDsAndNamesSendNothing(t *testing.T) {
 		add(err)
 		_, err = e.c.ListPRFiles(ctx, tok, "o/r", n)
 		add(err)
-		_, err = e.c.ListPRCommitAuthorIDs(ctx, tok, "o/r", n)
+		_, err = e.c.ListPRCommits(ctx, tok, "o/r", n)
 		add(err)
 		add(e.c.Approve(ctx, tok, "o/r", n, sha))
 	}

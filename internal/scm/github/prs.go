@@ -84,7 +84,10 @@ func (c *Client) ListPRFiles(ctx context.Context, token, repoFullName string, nu
 	return files, nil
 }
 
-func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName string, number int) ([]int64, error) {
+// maxPRCommits is GitHub's cap on the pull request commits endpoint, which truncates silently.
+const maxPRCommits = 250
+
+func (c *Client) ListPRCommits(ctx context.Context, token, repoFullName string, number int) ([]core.PRCommit, error) {
 	if err := validID(int64(number)); err != nil {
 		return nil, err
 	}
@@ -92,12 +95,22 @@ func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName 
 	if err != nil {
 		return nil, err
 	}
-	var ids []int64
+	var out []core.PRCommit
 	err = c.paged(ctx, fmt.Sprintf("%s/pulls/%d/commits?per_page=100", rp, number), token, func(body json.RawMessage) error {
 		var page []struct {
+			SHA    string `json:"sha"`
 			Author *struct {
 				ID int64 `json:"id"`
 			} `json:"author"`
+			Committer *struct {
+				ID int64 `json:"id"`
+			} `json:"committer"`
+			Commit struct {
+				Verification struct {
+					Verified bool   `json:"verified"`
+					Reason   string `json:"reason"`
+				} `json:"verification"`
+			} `json:"commit"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return errors.New("github: decode pr commits")
@@ -106,14 +119,22 @@ func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName 
 			if cm.Author == nil || cm.Author.ID == 0 {
 				return errors.New("github: commit without a github author")
 			}
-			ids = append(ids, cm.Author.ID)
+			pc := core.PRCommit{SHA: cm.SHA, AuthorID: cm.Author.ID,
+				Verified: cm.Commit.Verification.Verified, VerificationReason: cm.Commit.Verification.Reason}
+			if cm.Committer != nil {
+				pc.CommitterID = cm.Committer.ID
+			}
+			out = append(out, pc)
+		}
+		if len(out) >= maxPRCommits {
+			return errors.New("github: pull request commits list may be truncated (250 or more)")
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return ids, nil
+	return out, nil
 }
 
 func (c *Client) Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error {

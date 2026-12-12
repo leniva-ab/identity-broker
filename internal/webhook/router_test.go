@@ -124,7 +124,7 @@ const goModBump = "@@ -5,7 +5,7 @@ go 1.22\n \n require (\n-\tgithub.com/x/y v1.
 func (f *fx) addPR(mut func(*core.PullRequest, *[]core.PRFile, *[]int64)) {
 	pr := core.PullRequest{Number: 7, NodeID: "PR_node_7", HeadSHA: headSHA, State: "open", HeadRef: "dependabot/go_modules/x",
 		BaseRef: "main", AuthorLogin: "dependabot[bot]", AuthorID: botID, AuthorType: "Bot"}
-	files := []core.PRFile{{Filename: "go.mod", Status: "modified", Patch: goModBump}, {Filename: "go.sum", Status: "modified", Patch: "+x"}}
+	files := []core.PRFile{{Filename: "go.mod", Status: "modified", Patch: goModBump}, {Filename: "go.sum", Status: "modified", Patch: goSumOK}}
 	authors := []int64{botID, botID}
 	if mut != nil {
 		mut(&pr, &files, &authors)
@@ -423,6 +423,40 @@ func TestDepsNoAction(t *testing.T) {
 		{name: "role app author, other case", check: "author", pr: func(p *core.PullRequest, _ *[]core.PRFile, _ *[]int64) {
 			p.AuthorLogin = "Leniva-AB-PR-Author[bot]"
 		}},
+		{name: "spoofed author, unsigned", check: "commits", setup: func(f *fx) {
+			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{
+				{SHA: "a", AuthorID: botID, CommitterID: botID, Verified: true, VerificationReason: "valid"},
+				{SHA: "b", AuthorID: botID, CommitterID: 4242, Verified: false, VerificationReason: "unsigned"}})
+		}},
+		{name: "unverified commit by the bot itself", check: "commits", setup: func(f *fx) {
+			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{{SHA: "a", AuthorID: botID, CommitterID: botID, Verified: false, VerificationReason: "unsigned"}})
+		}},
+		{name: "verified but reason not valid", check: "commits", setup: func(f *fx) {
+			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{{SHA: "a", AuthorID: botID, CommitterID: botID, Verified: true, VerificationReason: "unknown_key"}})
+		}},
+		{name: "verified commit committed by a writer", check: "commits", setup: func(f *fx) {
+			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{{SHA: "a", AuthorID: botID, CommitterID: 4242, Verified: true, VerificationReason: "valid"}})
+		}},
+		{name: "committer unknown", check: "commits", setup: func(f *fx) {
+			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{{SHA: "a", AuthorID: botID, Verified: true, VerificationReason: "valid"}})
+		}},
+		{name: "300 commits may be truncated", check: "api", pr: func(_ *core.PullRequest, _ *[]core.PRFile, a *[]int64) {
+			*a = make([]int64, 300)
+			for i := range *a {
+				(*a)[i] = botID
+			}
+		}},
+		{name: "lock file with foreign resolved host", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
+			(*f)[0] = core.PRFile{Filename: "package.json", Status: "modified", Patch: npmOK}
+			*f = append((*f)[:1], core.PRFile{Filename: "package-lock.json", Status: "modified",
+				Patch: strings.ReplaceAll(lockOK, "registry.npmjs.org", "evil.example")})
+		}},
+		{name: "renamed lock file", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
+			(*f)[1].Status = "renamed"
+		}},
+		{name: "override section bump", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
+			*f = []core.PRFile{{Filename: "package.json", Status: "modified", Patch: patch("   \"overrides\": {", "-    \"a\": \"1.0.0\"", "+    \"a\": \"1.0.1\"")}}
+		}},
 		{name: "a commit by someone else", check: "commits", pr: func(_ *core.PullRequest, _ *[]core.PRFile, a *[]int64) { *a = []int64{botID, 4242} }},
 		{name: "a commit without author", check: "api", pr: func(_ *core.PullRequest, _ *[]core.PRFile, a *[]int64) { *a = []int64{botID, 0} }},
 		{name: "no commits", check: "commits", pr: func(_ *core.PullRequest, _ *[]core.PRFile, a *[]int64) { *a = nil }},
@@ -432,9 +466,11 @@ func TestDepsNoAction(t *testing.T) {
 		{name: "payload says draft", check: "draft", o: opts{draft: true}},
 		{name: "major bump", check: "versions", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
 			(*f)[0].Patch = strings.ReplaceAll(goModBump, "v1.2.4", "v2.0.0")
+			(*f)[1].Patch = strings.ReplaceAll(goSumOK, "v1.2.4", "v2.0.0")
 		}},
 		{name: "0.y minor bump", check: "versions", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
 			(*f)[0].Patch = strings.ReplaceAll(strings.ReplaceAll(goModBump, "v1.2.3", "v0.4.1"), "v1.2.4", "v0.5.0")
+			(*f)[1].Patch = strings.ReplaceAll(strings.ReplaceAll(goSumOK, "v1.2.3", "v0.4.1"), "v1.2.4", "v0.5.0")
 		}},
 		{name: "one of two bumps is major", check: "versions", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
 			(*f)[0].Patch = goModBump + "@@ -20,2 +20,2 @@\n-\tgithub.com/q/r v1.0.0\n+\tgithub.com/q/r v2.0.0\n"
@@ -492,6 +528,18 @@ func TestDepsNoAction(t *testing.T) {
 				t.Fatal("an internal token outlived the handler")
 			}
 		})
+	}
+}
+
+func TestDepsWebFlowCommitter(t *testing.T) {
+	f := newFx(t)
+	f.addPR(nil)
+	f.gh.SetPRCommits(repoName, 7, []core.PRCommit{
+		{SHA: "a", AuthorID: botID, CommitterID: botID, Verified: true, VerificationReason: "valid"},
+		{SHA: "b", AuthorID: botID, CommitterID: 19864447, Verified: true, VerificationReason: "valid"}})
+	f.send(opts{})
+	if o, _ := f.lastOutcome(); o != "approved" {
+		t.Fatalf("outcome=%q", o)
 	}
 }
 

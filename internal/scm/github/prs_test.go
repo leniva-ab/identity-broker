@@ -49,7 +49,23 @@ func TestListPRFilesAtGitHubCapErrors(t *testing.T) {
 	}
 }
 
-func TestListPRCommitAuthorIDs(t *testing.T) {
+func TestListPRCommits(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	want := []core.PRCommit{
+		{SHA: "a1", AuthorID: 1, CommitterID: 1, Verified: true, VerificationReason: "valid"},
+		{SHA: "a2", AuthorID: 1, CommitterID: 19864447, Verified: false, VerificationReason: "unsigned"},
+		{SHA: "a3", AuthorID: 1, CommitterID: 0, Verified: false, VerificationReason: "unknown_key"},
+	}
+	e.fake.AddPR("o/r", core.PullRequest{Number: 1}, nil, nil)
+	e.fake.SetPRCommits("o/r", 1, want)
+	got, err := e.c.ListPRCommits(context.Background(), tok, "o/r", 1)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+}
+
+func TestListPRCommitsPaginates(t *testing.T) {
 	e := setup(t)
 	tok := e.instToken(t)
 	ids := make([]int64, 120)
@@ -57,19 +73,33 @@ func TestListPRCommitAuthorIDs(t *testing.T) {
 		ids[i] = int64(i + 1)
 	}
 	e.fake.AddPR("o/r", core.PullRequest{Number: 1}, nil, ids)
-	got, err := e.c.ListPRCommitAuthorIDs(context.Background(), tok, "o/r", 1)
-	if err != nil || !reflect.DeepEqual(got, ids) {
+	got, err := e.c.ListPRCommits(context.Background(), tok, "o/r", 1)
+	if err != nil || len(got) != 120 || got[119].AuthorID != 120 {
 		t.Fatalf("len=%d err=%v", len(got), err)
 	}
 }
 
-func TestListPRCommitAuthorIDsNullAuthorFailsClosed(t *testing.T) {
+func TestListPRCommitsNullAuthorFailsClosed(t *testing.T) {
 	e := setup(t)
 	tok := e.instToken(t)
 	e.fake.AddPR("o/r", core.PullRequest{Number: 1}, nil, []int64{1, 0, 3})
-	got, err := e.c.ListPRCommitAuthorIDs(context.Background(), tok, "o/r", 1)
+	got, err := e.c.ListPRCommits(context.Background(), tok, "o/r", 1)
 	if err == nil || got != nil {
 		t.Fatalf("got %v err %v", got, err)
+	}
+}
+
+func TestListPRCommitsTruncationFailsClosed(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	ids := make([]int64, 300)
+	for i := range ids {
+		ids[i] = 1
+	}
+	e.fake.AddPR("o/r", core.PullRequest{Number: 1}, nil, ids)
+	got, err := e.c.ListPRCommits(context.Background(), tok, "o/r", 1)
+	if err == nil || got != nil {
+		t.Fatalf("got %d commits, err %v", len(got), err)
 	}
 }
 
