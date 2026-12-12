@@ -1,0 +1,645 @@
+{
+  "id": "tokdrills",
+  "name": "Token attacks",
+  "mode": "exchange · signs only",
+  "goal": "Seven attacks on token exchange, each stopped by a specific guardrail.",
+  "gates": {
+    "sig": "Signature (JWKS)",
+    "claims": "iss · aud · exp · age",
+    "owner": "Owner is configured",
+    "role": "Role is enabled",
+    "replay": "jti used once",
+    "rule": "Rule: workflow, protected ref",
+    "registration": "App is registered",
+    "scope": "Scope within ceilings"
+  },
+  "steps": [
+    {
+      "from": "job",
+      "to": "host",
+      "kind": "jwt",
+      "label": "JWT ref=feature/x",
+      "why": "A writer runs the release workflow on a feature branch.",
+      "scene": "1. A feature branch asks for release"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Genuine."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Valid."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "Our owner."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "pass",
+      "why": "Role is enabled."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "Conditional write.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "replay",
+      "result": "pass",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "fail",
+      "why": "ref_protected is false and the ref is not main.",
+      "guard": {
+        "threat": "Unprotected branch gets release rights",
+        "control": "Protected ref required",
+        "tests": [
+          "A-05"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial and the failed matcher, never the token.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "job",
+      "kind": "deny",
+      "label": "403 NO_MATCHING_RULE",
+      "why": "The action prints the reason and the audit ID."
+    },
+    {
+      "from": "attacker",
+      "to": "host",
+      "kind": "jwt",
+      "label": "captured JWT",
+      "why": "A copy of a JWT that was already used.",
+      "scene": "2. A captured JWT is replayed"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Genuine."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Valid."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "Our owner."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "pass",
+      "why": "Role is enabled."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "Conditional write.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "deny",
+      "label": "already used",
+      "why": "The write fails."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "replay",
+      "result": "fail",
+      "why": "Replay.",
+      "guard": {
+        "threat": "Replay",
+        "control": "jti single use",
+        "tests": [
+          "A-04"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "attacker",
+      "kind": "deny",
+      "label": "401 OIDC_REPLAY",
+      "why": "No token."
+    },
+    {
+      "from": "attacker",
+      "to": "host",
+      "kind": "jwt",
+      "label": "JWT owner=other",
+      "why": "A genuine GitHub token from someone else's repository.",
+      "scene": "3. A token from another owner"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Signed by GitHub."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Right audience."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "fail",
+      "why": "Owner ID is not configured.",
+      "guard": {
+        "threat": "Outsider",
+        "control": "Owner allowlist",
+        "tests": [
+          "A-03"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "attacker",
+      "kind": "deny",
+      "label": "403 OWNER_NOT_TRUSTED",
+      "why": "No token."
+    },
+    {
+      "from": "job",
+      "to": "host",
+      "kind": "jwt",
+      "label": "POST /v1/tokens role=release",
+      "why": "A valid release job asks for a role the operator has switched off in deployment config.",
+      "scene": "4. A disabled role is requested"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Genuine."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Valid."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "Our owner."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "fail",
+      "why": "release is in disabled_roles.",
+      "guard": {
+        "threat": "A role the operator switched off still mints",
+        "control": "disabled_roles checked before anything is recorded",
+        "tests": [
+          "A-20"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial and the failed matcher, never the token.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "job",
+      "kind": "deny",
+      "label": "400 ROLE_DISABLED",
+      "why": "The action prints the reason and the audit ID."
+    },
+    {
+      "from": "job",
+      "to": "host",
+      "kind": "jwt",
+      "label": "administration: write",
+      "why": "A valid release job also asks for administration: write.",
+      "scene": "5. A job asks for more than the rule"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Genuine."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Valid."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "Our owner."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "pass",
+      "why": "Role is enabled."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "Conditional write.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "replay",
+      "result": "pass",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "pass",
+      "why": "Matches release-from-main."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "scope",
+      "result": "fail",
+      "why": "Above the rule's permissions. The rule is evaluated in memory, so this is refused before KMS or GitHub is called.",
+      "guard": {
+        "threat": "Escalation",
+        "control": "Within rule and manifest",
+        "tests": [
+          "A-07"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "job",
+      "kind": "deny",
+      "label": "403 SCOPE_EXCEEDS_POLICY",
+      "why": "No reduced token either."
+    },
+    {
+      "from": "attacker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "push tag (deps-merge)",
+      "why": "GitHub rejects it: only the release App may bypass the tag ruleset.",
+      "guard": {
+        "threat": "Token of one role used for another job",
+        "control": "App per role plus rulesets",
+        "tests": []
+      },
+      "scene": "6. A stolen deps-merge token tries to tag",
+      "blocked": true
+    },
+    {
+      "from": "job",
+      "to": "host",
+      "kind": "jwt",
+      "label": "POST /v1/tokens",
+      "why": "A valid request during a KMS outage.",
+      "scene": "7. KMS is unavailable"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Reaches the broker."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Signature, issuer, audience, expiry and age are checked in one call.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "keys",
+      "why": "Cached or refreshed keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Genuine."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Valid."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "Our owner."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "pass",
+      "why": "Role is enabled."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "Conditional write.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "replay",
+      "result": "pass",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "pass",
+      "why": "Matches."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read App registration",
+      "why": "The App is registered.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "registration",
+      "result": "pass",
+      "why": "Registered."
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign JWT digest",
+      "why": "KMS does not answer.",
+      "guard": {
+        "threat": "Broker improvises without KMS",
+        "control": "Fail closed",
+        "tests": [
+          "A-11"
+        ]
+      },
+      "trace": "kms.sign",
+      "blocked": true
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: deny",
+      "why": "Records the denial.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "job",
+      "kind": "deny",
+      "label": "503 KMS_UNAVAILABLE",
+      "why": "No token."
+    }
+  ]
+}

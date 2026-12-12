@@ -1,0 +1,335 @@
+{
+  "id": "exchange",
+  "name": "Token exchange",
+  "mode": "exchange · signs only",
+  "goal": "A release job gets a one-hour token for its own repository, scoped by the signed policy bundle, and revokes it when done.",
+  "gates": {
+    "sig": "Signature (JWKS)",
+    "claims": "iss · aud · exp · age",
+    "owner": "Owner is configured",
+    "role": "Role is enabled",
+    "replay": "jti used once",
+    "rule": "Rule: workflow, protected ref",
+    "registration": "App is registered",
+    "scope": "Scope within ceilings"
+  },
+  "steps": [
+    {
+      "from": "job",
+      "to": "oidc",
+      "kind": "data",
+      "label": "ID token request",
+      "why": "The release job runs the central reusable workflow release-tag.yml from shared-workflows, on refs/heads/main. It asks GitHub for an OIDC token whose audience is the broker.",
+      "ref": "SPEC 4.1"
+    },
+    {
+      "from": "oidc",
+      "to": "job",
+      "kind": "jwt",
+      "label": "OIDC JWT",
+      "why": "GitHub signs a JWT describing exactly this job: owner ID, repository ID, ref and whether it is protected, the reusable workflow and its SHA, run and actor."
+    },
+    {
+      "from": "job",
+      "to": "host",
+      "kind": "jwt",
+      "label": "POST /v1/tokens",
+      "why": "The consumer action sends the JWT and only {\"role\":\"release\"}. Repository and permissions default to the caller's own repository and the rule's permissions.",
+      "proto": {
+        "gcp": "HTTPS to the exchange Cloud Run service. Public ingress; the broker authenticates every request itself.",
+        "aws": "HTTPS to API Gateway HTTP API (throttled), which invokes the exchange Lambda."
+      }
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "The same Go binary runs on both clouds."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "The broker verifies the token against GitHub's public signing keys. The keys are cached and refreshed at most once a minute, only when an unknown key ID appears.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "public keys",
+      "why": "Current keys come back, or the cached ones are used."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "The JWT signature matches a GitHub key.",
+      "guard": {
+        "threat": "Forged token",
+        "control": "Signature checked against GitHub's JWKS",
+        "tests": [
+          "A-01"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "claims",
+      "result": "pass",
+      "why": "Issuer is GitHub, audience is this broker, not expired, issued under 5 minutes ago, not issued in the future.",
+      "guard": {
+        "threat": "Token made for another service, or old",
+        "control": "Exact iss and aud, expiry, maximum age",
+        "tests": [
+          "A-02"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "owner",
+      "result": "pass",
+      "why": "repository_owner_id is a configured owner. That owner's pinned bundle is already in memory.",
+      "guard": {
+        "threat": "Any GitHub user asks for our tokens",
+        "control": "Owner ID allowlist in deployment config",
+        "tests": [
+          "A-03"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "role",
+      "result": "pass",
+      "why": "The requested role is not in disabled_roles of the deployment config.",
+      "guard": {
+        "threat": "A role the operator switched off still mints",
+        "control": "disabled_roles checked before anything is recorded",
+        "tests": [
+          "A-20"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "An atomic conditional write records first use of this token ID for role release.",
+      "trace": "store.reserve",
+      "proto": {
+        "gcp": "Firestore transaction: create jti/<role>/<jti>",
+        "aws": "DynamoDB PutItem with attribute_not_exists(jti)"
+      }
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "replay",
+      "result": "pass",
+      "why": "Not seen before.",
+      "guard": {
+        "threat": "Captured token replayed",
+        "control": "jti single use per role, expiry checked when read",
+        "tests": [
+          "A-04"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "pass",
+      "why": "Rule release-from-main matches: the job runs shared-workflows' release-tag.yml (a trusted workflow repository in owner.yaml), ref refs/heads/main, ref_protected true, environment production-release. Rules come from the pinned bundle in memory; GitHub is not asked.",
+      "guard": {
+        "threat": "A branch, a PR, an edited workflow, or a policy file in the target repo asks for release",
+        "control": "Protected ref, central reusable workflow, signed bundle only. governance and seed rules pin their own workflow and ref too",
+        "tests": [
+          "A-05",
+          "A-06",
+          "A-10",
+          "A-16",
+          "A-32"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read App registration",
+      "why": "The role's App must be onboarded: owner ID and role map to an App ID and a key reference with status registered.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "registration",
+      "why": "App ID and key reference."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "registration",
+      "result": "pass",
+      "why": "The App is registered. A missing or half-onboarded role is a NO_MATCHING_RULE denial."
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign JWT digest",
+      "why": "The broker builds the App JWT (iat −60 s, exp +9 min, iss App ID) and sends only its SHA-256 digest to the key for (owner, release).",
+      "guard": {
+        "threat": "App key stolen",
+        "control": "Key never leaves KMS; exchange identity can only sign",
+        "tests": [
+          "A-22"
+        ]
+      },
+      "trace": "kms.sign",
+      "proto": {
+        "gcp": "Cloud KMS AsymmetricSign, RSA_SIGN_PKCS1_2048_SHA256",
+        "aws": "AWS KMS Sign, RSASSA_PKCS1_V1_5_SHA_256, MessageType DIGEST"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "sig",
+      "label": "signature",
+      "why": "Only the signature comes back."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "find installation",
+      "why": "The App JWT finds the owner's installation. The answer is cached for 15 minutes per owner and role.",
+      "trace": "ghapi.find_installation"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "list installation repositories",
+      "why": "The repositories the App is installed on. Names resolve to IDs here, so a renamed repository is another repository.",
+      "trace": "ghapi.installation_repos"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "installation and repositories",
+      "why": "Installation ID and the repository list."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "scope",
+      "result": "pass",
+      "why": "Own repository and contents: write, within the rule and the App's manifest, same owner. A repository outside the installation, or another owner's, is refused.",
+      "guard": {
+        "threat": "More repositories or permissions, or another owner's repo",
+        "control": "Requested within rule and manifest; IDs resolved through the installation. A seed rule also requires an empty repository",
+        "tests": [
+          "A-07",
+          "A-08",
+          "A-09",
+          "A-17",
+          "A-33"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "POST access_tokens",
+      "why": "The broker asks GitHub for an installation token limited to the repository ID and contents: write.",
+      "guard": {
+        "threat": "Token broader than requested",
+        "control": "Explicit repository_ids and permissions",
+        "tests": [
+          "A-14"
+        ]
+      },
+      "trace": "ghapi.mint"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "token",
+      "label": "token (≤ 1 h)",
+      "why": "GitHub returns the installation token."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit record",
+      "why": "Claims, rule, repository, bundle hash, token hash. If the write fails, the broker revokes the token and answers 503.",
+      "guard": {
+        "threat": "Unrecorded token, or credentials leaking into logs",
+        "control": "Audit first, never a credential in it",
+        "tests": [
+          "A-18",
+          "A-13"
+        ]
+      },
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "job",
+      "kind": "token",
+      "label": "token",
+      "why": "The action masks it in the job log."
+    },
+    {
+      "from": "job",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "push tag v1.4.0",
+      "why": "The job creates the release tag."
+    },
+    {
+      "from": "ghapi",
+      "to": "target",
+      "kind": "data",
+      "label": "tag ruleset: allowed",
+      "why": "Only the release App is on the tag ruleset's bypass list, so GitHub accepts the tag."
+    },
+    {
+      "from": "job",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "DELETE /installation/token",
+      "why": "The action's post step always runs and revokes the token. The broker has no revoke endpoint for this path.",
+      "guard": {
+        "threat": "Token used after the job",
+        "control": "Revoked at job end",
+        "tests": [
+          "A-15"
+        ]
+      }
+    }
+  ]
+}

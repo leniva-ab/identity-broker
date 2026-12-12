@@ -99,3 +99,44 @@ func TestPolicyTestReportsFailingCase(t *testing.T) {
 		t.Fatalf("existing output changed: %q", got)
 	}
 }
+
+func TestFlowsLint(t *testing.T) {
+	if code, out, errs := exec("flows", "lint", "../../docs/flows"); code != 0 || out != "ok\n" {
+		t.Fatalf("repo flows: code=%d out=%q err=%q", code, out, errs)
+	}
+	if code, _, errs := exec("flows"); code != 2 || errs == "" {
+		t.Fatalf("usage: code=%d err=%q", code, errs)
+	}
+
+	// The SPEC is read from next to the flow directory.
+	root := t.TempDir()
+	spec, err := os.ReadFile("../../docs/SPEC.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "SPEC.md"), spec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "flows")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	src := "../../internal/flows/testdata/unknown_node"
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, _, errs := exec("flows", "lint", dir)
+	if code != 1 || !strings.Contains(errs, `unknown node "nowhere"`) {
+		t.Fatalf("bad flows: code=%d err=%q", code, errs)
+	}
+}

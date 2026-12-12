@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Identity Broker Flows</title>
+<style>
+:root{
+  --paper:#F4F5F7;--surface:#FFFFFF;--ink:#14181F;--muted:#5B6472;--line:#D6DAE1;--faint:#E9ECF0;
+  --gh:#1F883D;--gcp:#1A73E8;--aws:#D9730D;--brk:#5B4BDB;--actor:#6B7280;--atk:#CF222E;
+  --k-data:#5B6472;--k-jwt:#8250DF;--k-token:#B07A00;--k-sig:#0E8A8A;--k-secret:#C2410C;--k-sealed:#0E8A8A;--k-deny:#CF222E;--k-event:#BF3989;--k-cred:#2F6FEB;
+  --pass:#1A7F37;--fail:#CF222E;--on:#FFFFFF;--tint:9%;
+  --f:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--m:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --paper:#0E1116;--surface:#161B22;--ink:#E6EAF0;--muted:#97A1B0;--line:#2B323D;--faint:#1E242D;
+  --gh:#3FB950;--gcp:#5B9DF9;--aws:#F0883E;--brk:#9D8CFF;--actor:#9AA3B2;--atk:#FF6B6B;
+  --k-data:#97A1B0;--k-jwt:#C297FF;--k-token:#E3B341;--k-sig:#39C5BB;--k-secret:#FF8A4C;--k-sealed:#39C5BB;--k-deny:#FF6B6B;--k-event:#F778BA;--k-cred:#79A8FF;
+  --pass:#3FB950;--fail:#FF6B6B;--on:#0E1116;--tint:15%;color-scheme:dark}}
+:root[data-theme="dark"]{
+  --paper:#0E1116;--surface:#161B22;--ink:#E6EAF0;--muted:#97A1B0;--line:#2B323D;--faint:#1E242D;
+  --gh:#3FB950;--gcp:#5B9DF9;--aws:#F0883E;--brk:#9D8CFF;--actor:#9AA3B2;--atk:#FF6B6B;
+  --k-data:#97A1B0;--k-jwt:#C297FF;--k-token:#E3B341;--k-sig:#39C5BB;--k-secret:#FF8A4C;--k-sealed:#39C5BB;--k-deny:#FF6B6B;--k-event:#F778BA;--k-cred:#79A8FF;
+  --pass:#3FB950;--fail:#FF6B6B;--on:#0E1116;--tint:15%;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.55 var(--f)}
+.wrap{max-width:1320px;margin:0 auto;padding:20px 16px 40px}
+header h1{font-size:26px;margin:0 0 4px;letter-spacing:-.01em}
+header p{margin:0;color:var(--muted);max-width:90ch}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:16px 0 10px}
+.grp{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.lab{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-right:2px}
+button{font:500 13px var(--f);color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+button:hover{border-color:var(--muted)}
+button.on{background:var(--ink);color:var(--surface);border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--brk);outline-offset:2px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:14px;align-items:start}
+@media (max-width:1050px){.main{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px}
+.stagewrap{overflow-x:auto;padding:8px}
+svg#stage{display:block;width:100%;min-width:780px;height:auto}
+.goal{padding:12px 14px 0;margin:0;color:var(--muted);font-size:14px}
+.timeline{display:flex;flex-wrap:wrap;gap:4px;padding:10px 14px 14px;align-items:center}
+.tick{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);background:var(--surface);padding:0;position:relative}
+.tick.gate{border-radius:4px}
+.tick.scene{margin-left:10px}
+.tick.cur{outline:2px solid var(--ink);outline-offset:2px}
+.tick.drift::after{content:"";position:absolute;inset:-6px;border:2px dashed var(--fail);border-radius:50%}
+.side{display:grid;gap:12px}
+.card{padding:14px 16px;display:grid;gap:10px}
+.card h2{font-size:13px;margin:0;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.scene{font-size:13px;font-weight:600;color:var(--atk)}
+.who{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px}
+.pill{font:500 12px var(--m);padding:3px 9px;border-radius:999px;border:1.5px solid var(--line);white-space:nowrap}
+.why{margin:0;font-size:15px}
+.proto{font:12px/1.5 var(--m);background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;overflow-wrap:anywhere}
+.guard{border-radius:8px;padding:9px 11px;font-size:14px;display:grid;gap:3px;border:1px solid color-mix(in srgb,var(--atk) 40%,var(--line));background:color-mix(in srgb,var(--atk) var(--tint),var(--surface))}
+.guard .t{color:var(--atk)}.guard .c{color:var(--pass)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font:600 11px var(--m);padding:3px 8px;border-radius:6px;background:var(--faint);color:var(--ink)}
+.small{font-size:13px;color:var(--muted)}
+.ok{color:var(--pass);font-weight:600}.bad{color:var(--fail);font-weight:600}
+.legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 14px;font-size:13px}
+.legend span{display:flex;align-items:center;gap:8px}
+.sw{width:14px;height:14px;border-radius:4px;border:2px solid;flex:none}
+.kd{width:22px;height:12px;border-radius:6px;flex:none}
+svg text{font-family:var(--f)}
+.zone{fill:none;stroke-width:1.4;stroke-dasharray:6 5}
+.zlab{font:700 12px var(--f);letter-spacing:.08em;text-transform:uppercase}
+.node{transition:opacity .35s}
+.node.ghost{opacity:.2}
+.node .nm{font-size:14px;font-weight:650;fill:var(--ink)}
+.node .sb{font-size:11px;fill:var(--muted)}
+.node .bd{font:700 9.5px var(--m);letter-spacing:.07em}
+.node.active .box{stroke-width:3}
+.edge{fill:none;transition:stroke .3s,opacity .3s}
+.glab{font:600 12px var(--f);fill:var(--ink)}
+.pkt text{font:600 11px var(--m)}
+@media (prefers-reduced-motion:reduce){.node{transition:none}}
+.err{margin:12px 0;padding:10px 14px;border:1.5px solid var(--fail);border-radius:8px;color:var(--fail);background:color-mix(in srgb,var(--fail) var(--tint),var(--surface));font-weight:600}
+.err[hidden]{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Identity broker flows</h1>
+  <p>Each flow shows which component talks to which, in order, and every guardrail the request passes or fails. Every diagram is drawn from the files in docs/flows, the same files the end-to-end trace check reads, so the picture cannot drift from the code.</p>
+</header>
+<div id="err" class="err" role="alert" hidden></div>
+
+<div class="bar">
+  <div class="grp" id="flowtabs" role="tablist" aria-label="Flows"></div>
+</div>
+<div class="bar">
+  <div class="grp"><span class="lab">Cloud</span><button id="c-gcp">GCP</button><button id="c-aws">AWS</button></div>
+  <div class="grp"><button id="prev" aria-label="Previous step">&#9664;</button><button id="play">Play</button><button id="next" aria-label="Next step">&#9654;</button><button id="restart">Restart</button></div>
+  <div class="grp"><span class="lab">Speed</span><button data-sp="0.5">0.5×</button><button data-sp="1">1×</button><button data-sp="2">2×</button></div>
+</div>
+
+<div class="main">
+  <div class="panel">
+    <p class="goal" id="goal"></p>
+    <div class="stagewrap"><svg id="stage" viewBox="0 0 1200 700" role="img"></svg></div>
+    <div class="timeline" id="timeline" aria-label="Steps"></div>
+  </div>
+  <div class="side">
+    <div class="panel card" id="detail" aria-live="polite"></div>
+    <div class="panel card">
+      <h2>Diagram and test trace</h2>
+      <div id="sync" class="small"></div>
+      <div class="grp"><button id="drift">Simulate code change without diagram update</button></div>
+      <div id="model" class="small"></div>
+    </div>
+    <div class="panel card">
+      <h2>Legend</h2>
+      <div class="legend" id="legend"></div>
+      <div class="small">Space plays or pauses. Arrow keys step. Click a step dot to jump.</div>
+    </div>
+  </div>
+</div>
+</div>
+
+<script>
+(() => {
+const BASE = '../docs/flows/', SPEC_MD = '../docs/SPEC.md';
+let FLOWS = [], TESTS = {};
+const NS = 'http://www.w3.org/2000/svg';
+const $ = id => document.getElementById(id);
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const LAYOUT = {
+  job:     {x:40, y:84, w:170,h:66, icon:'job'},
+  target:  {x:230,y:84, w:170,h:66, icon:'repo'},
+  oidc:    {x:40, y:204,w:170,h:66, icon:'hex'},
+  policy:  {x:230,y:204,w:170,h:66, icon:'repo'},
+  ghapi:   {x:40, y:324,w:170,h:66, icon:'hex'},
+  deploy:  {x:230,y:324,w:170,h:66, icon:'repo'},
+  admin:   {x:40, y:444,w:170,h:66, icon:'person'},
+  bot:     {x:230,y:444,w:170,h:66, icon:'bot'},
+  attacker:{x:40, y:604,w:170,h:66, icon:'warn'},
+  host:    {x:470,y:84, w:300,h:66, icon:'compute'},
+  broker:  {x:470,y:190,w:300,h:330,icon:'shield'},
+  kms:     {x:880,y:84, w:280,h:66, icon:'key'},
+  store:   {x:880,y:194,w:280,h:66, icon:'db'},
+  secrets: {x:880,y:304,w:280,h:66, icon:'lock'},
+  logs:    {x:880,y:414,w:280,h:66, icon:'logs'},
+  wif:     {x:470,y:584,w:300,h:66, icon:'id'},
+  runtime: {x:880,y:584,w:280,h:66, icon:'compute'}
+};
+let NODES = {};
+const ICONS = {
+  job:'M6 3.5a2.5 2.5 0 1 0 .01 0z M18 15.5a2.5 2.5 0 1 0 .01 0z M6 6v5a5 5 0 0 0 5 5h4.5',
+  repo:'M5 4h12a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2z M5 18a2 2 0 0 1 2-2h12',
+  hex:'M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z M12 8.5v7 M8.8 10.3l6.4 3.4',
+  person:'M12 3.5a3.8 3.8 0 1 0 .01 0z M4 21c0-4.2 3.6-7 8-7s8 2.8 8 7',
+  warn:'M12 3L22 20H2z M12 9.5v5 M12 17.3v.2',
+  compute:'M3.5 4.5h17v6h-17z M3.5 13.5h17v6h-17z M7 7.5h.2 M7 16.5h.2',
+  shield:'M12 2.5l8 3v6.5c0 5-3.5 8.3-8 9.5-4.5-1.2-8-4.5-8-9.5V5.5z M8.5 12l2.5 2.5 4.5-5',
+  key:'M8 8.3a3.7 3.7 0 1 0 .01 0z M11.7 12H21 M17.5 12v3.2 M20.5 12v2.4',
+  db:'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6 M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+  logs:'M5 5h14 M5 10h14 M5 15h10 M5 20h6',
+  bot:'M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z M12 4v4 M9 13.5h.2 M15 13.5h.2 M9.5 17h5',
+  lock:'M6 11h12v10H6z M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11 M12 15v2.5',
+  id:'M3.5 5.5h17v13h-17z M8.5 10a2 2 0 1 0 .01 0z M5.8 15.5c.6-1.5 1.6-2.2 2.7-2.2s2.1.7 2.7 2.2 M14 10h4 M14 13.5h3'
+};
+const KINDS = {data:'Request or data',event:'GitHub webhook event',jwt:'OIDC identity token',token:'GitHub installation token',sig:'Signature or signed proof',cred:'Short-lived cloud credentials',secret:'Secret (memory only)',sealed:'Wrapped key for KMS',deny:'Denied'};
+
+let cloud = 'gcp', fi = 0, si = 0, playing = false, t0 = 0, speed = 1, drift = false;
+let paths = {}, nodesEl = {}, gateEls = {}, pkt, pktR, pktT, trail = [], xmark, pulse;
+
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const catVar = c => c === 'cloud' ? `--${cloud}` : `--${c}`;
+const v = x => (x && typeof x === 'object' && !Array.isArray(x)) ? x[cloud] : x;
+function el(n, a, p){ const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (p) p.appendChild(e); return e; }
+function h(t, cls, txt){ const e = document.createElement(t); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
+
+const flow = () => FLOWS[fi];
+const step = () => flow().steps[si];
+const usedNodes = f => new Set(f.steps.flatMap(s => [s.from, s.to]));
+const nodeName = id => v(NODES[id].name);
+
+function center(n){ return [n.x + n.w/2, n.y + n.h/2]; }
+function clip(n, tx, ty){
+  const [cx, cy] = center(n), dx = tx - cx, dy = ty - cy;
+  const s = Math.min((n.w/2) / Math.max(Math.abs(dx), 1e-6), (n.h/2) / Math.max(Math.abs(dy), 1e-6));
+  return [cx + dx*s, cy + dy*s];
+}
+function curve(a, b){
+  const A = NODES[a], B = NODES[b];
+  const p1 = clip(A, ...center(B)), p2 = clip(B, ...center(A));
+  const dx = p2[0]-p1[0], dy = p2[1]-p1[1], L = Math.hypot(dx, dy) || 1;
+  const bend = Math.min(46, L * 0.16);
+  const c = [(p1[0]+p2[0])/2 - dy/L*bend, (p1[1]+p2[1])/2 + dx/L*bend];
+  return `M${p1[0].toFixed(1)} ${p1[1].toFixed(1)} Q${c[0].toFixed(1)} ${c[1].toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+}
+
+function sceneStart(i){ const st = flow().steps; for (let k = i; k >= 0; k--) if (st[k].scene) return k; return 0; }
+function gateState(){
+  const st = flow().steps, s0 = sceneStart(si), out = {};
+  for (let k = s0; k <= si; k++) if (st[k].gate) out[st[k].gate] = (k === si) ? 'current' : st[k].result;
+  return out;
+}
+
+function build(){
+  const svg = $('stage'); svg.innerHTML = '';
+  const defs = el('defs', {}, svg);
+  const f1 = el('filter', {id:'glow', x:'-30%', y:'-30%', width:'160%', height:'160%'}, defs);
+  el('feGaussianBlur', {stdDeviation:'5', result:'b'}, f1);
+  const fm = el('feMerge', {}, f1); el('feMergeNode', {in:'b'}, fm); el('feMergeNode', {in:'SourceGraphic'}, fm);
+  const mk = el('marker', {id:'arr', viewBox:'0 0 10 10', refX:'8.5', refY:'5', markerWidth:'7', markerHeight:'7', orient:'auto-start-reverse'}, defs);
+  el('path', {d:'M1.5 1.5L8.5 5L1.5 8.5', fill:'none', stroke:'context-stroke', 'stroke-width':'1.6', 'stroke-linecap':'round', 'stroke-linejoin':'round'}, mk);
+
+  const zones = [
+    {x:14, y:36, w:412, h:500, c:'--gh', t:'GitHub owner · leniva-ab'},
+    {x:444, y:36, w:742, h:500, c:`--${cloud}`, t: cloud === 'gcp' ? 'GCP project · broker' : 'AWS account · broker'},
+    {x:444, y:552, w:742, h:120, c:`--${cloud}`, t: cloud === 'gcp' ? 'GCP project · workload' : 'AWS account · workload'}
+  ];
+  for (const z of zones){
+    const bg = el('rect', {x:z.x, y:z.y, width:z.w, height:z.h, rx:16}, svg); bg.style.fill = `color-mix(in srgb, var(${z.c}) 4%, transparent)`;
+    const r = el('rect', {x:z.x, y:z.y, width:z.w, height:z.h, rx:16, class:'zone'}, svg); r.style.stroke = css(z.c);
+    const t = el('text', {x:z.x+16, y:z.y+22, class:'zlab'}, svg); t.textContent = z.t; t.style.fill = css(z.c);
+  }
+  const ot = el('text', {x:40, y:592, class:'zlab'}, svg); ot.textContent = 'Outside'; ot.style.fill = css('--atk');
+
+  const f = flow(), used = usedNodes(f);
+  const eg = el('g', {}, svg); paths = {};
+  f.steps.forEach((s, i) => { if (s.from !== s.to) paths[i] = el('path', {d:curve(s.from, s.to), class:'edge', 'marker-end':'url(#arr)'}, eg); });
+
+  nodesEl = {}; gateEls = {};
+  for (const id in NODES){
+    const n = NODES[id], g = el('g', {class:'node' + (used.has(id) ? '' : ' ghost')}, svg);
+    const col = css(catVar(n.cat));
+    const box = el('rect', {x:n.x, y:n.y, width:n.w, height:n.h, rx:12, class:'box'}, g);
+    box.style.fill = `color-mix(in srgb, ${col} var(--tint), var(--surface))`; box.style.stroke = col; box.style.strokeWidth = '1.6';
+    if (n.cat === 'brk'){ const in2 = el('rect', {x:n.x+4, y:n.y+4, width:n.w-8, height:n.h-8, rx:9, fill:'none'}, g); in2.style.stroke = col; in2.style.strokeOpacity = '.35'; }
+    if (n.cat === 'actor' || n.cat === 'atk') box.setAttribute('stroke-dasharray', '6 4');
+    if (n.icon === 'repo' || n.icon === 'job'){ const tab = el('path', {d:`M${n.x+12} ${n.y} v-7 h38 l6 7`, fill:'none'}, g); tab.style.stroke = col; tab.style.strokeWidth = '1.6'; }
+    const bd = el('text', {x:n.x+12, y:n.y+17, class:'bd'}, g); bd.textContent = v(n.badge); bd.style.fill = col;
+    const nm = el('text', {x:n.x+12, y:n.y+38, class:'nm'}, g); nm.textContent = v(n.name);
+    if (nm.getComputedTextLength() > n.w-24){ nm.setAttribute('textLength', n.w-24); nm.setAttribute('lengthAdjust', 'spacingAndGlyphs'); }
+    const sb = el('text', {x:n.x+12, y:n.y+55, class:'sb'}, g); sb.textContent = id === 'broker' ? f.mode : v(n.sub);
+    const ic = el('path', {d:ICONS[n.icon], transform:`translate(${n.x+n.w-34},${n.y+12}) scale(.95)`, fill:'none', 'stroke-width':'1.8', 'stroke-linecap':'round', 'stroke-linejoin':'round'}, g);
+    ic.style.stroke = col;
+    nodesEl[id] = {g, box};
+  }
+
+  const b = NODES.broker, gates = f.gates;
+  const ghead = el('text', {x:b.x+16, y:b.y+86, class:'sb'}, svg); ghead.textContent = 'GUARDRAILS, CHECKED IN ORDER';
+  ghead.style.fill = css('--muted');
+  const gk = Object.keys(gates), rowH = Math.min(36, Math.floor((b.h - 106) / Math.max(gk.length, 1))), bh = rowH - 6;
+  gk.forEach((gid, k) => {
+    const y = b.y + 100 + k*rowH, g = el('g', {}, svg);
+    const r = el('rect', {x:b.x+14, y, width:b.w-28, height:bh, rx:8}, g);
+    const dot = el('circle', {cx:b.x+b.w-34, cy:y+bh/2, r:Math.min(9, bh/2 - 2), 'stroke-width':'2'}, g);
+    const mark = el('path', {d:'', fill:'none', 'stroke-width':'2.2', 'stroke-linecap':'round', 'stroke-linejoin':'round'}, g);
+    const t = el('text', {x:b.x+28, y:y+bh/2+4.5, class:'glab'}, g); t.textContent = gates[gid];
+    gateEls[gid] = {r0:Math.min(9, bh/2 - 2), r, dot, mark, cx:b.x+b.w-34, cy:y+bh/2, y};
+  });
+
+  pulse = el('circle', {r:0, fill:'none', 'stroke-width':'2.5', opacity:0}, svg);
+  trail = [0,1,2].map(k => el('circle', {r: 5 - k*1.3, opacity:0}, svg));
+  pkt = el('g', {class:'pkt'}, svg);
+  pktR = el('rect', {height:22, rx:11, y:-11}, pkt);
+  pktT = el('text', {'text-anchor':'middle', 'dominant-baseline':'central'}, pkt);
+  xmark = el('g', {opacity:0}, svg);
+  el('circle', {r:14}, xmark).style.fill = css('--fail');
+  const xp = el('path', {d:'M-5 -5L5 5M5 -5L-5 5', 'stroke-width':'2.6', 'stroke-linecap':'round'}, xmark); xp.style.stroke = css('--surface');
+
+  svg.setAttribute('aria-label', f.name + ': ' + f.goal);
+  $('goal').textContent = f.goal;
+  drawTabs(); drawTimeline(); drawLegend(); renderSync(); renderModel();
+  setStep(si, true);
+}
+
+function drawTabs(){
+  const t = $('flowtabs'); t.innerHTML = '';
+  FLOWS.forEach((f, i) => {
+    const b = h('button', i === fi ? 'on' : '', f.name); b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(i === fi));
+    b.onclick = () => { fi = i; si = 0; setPlay(false); build(); }; t.append(b);
+  });
+  $('c-gcp').classList.toggle('on', cloud === 'gcp'); $('c-aws').classList.toggle('on', cloud === 'aws');
+  document.querySelectorAll('[data-sp]').forEach(b => b.classList.toggle('on', Number(b.dataset.sp) === speed));
+}
+
+function kindColor(s){ return css(s.gate ? (s.result === 'fail' ? '--fail' : '--brk') : `--k-${s.kind}`); }
+
+function drawTimeline(){
+  const tl = $('timeline'); tl.innerHTML = '';
+  const mism = traceMismatch();
+  flow().steps.forEach((s, i) => {
+    const b = h('button', 'tick' + (s.gate ? ' gate' : '') + (s.scene && i ? ' scene' : '') + (mism === i ? ' drift' : ''));
+    b.style.borderColor = kindColor(s);
+    b.title = `${i+1}. ` + (s.gate ? 'Check: ' + flow().gates[s.gate] : `${nodeName(s.from)} → ${nodeName(s.to)}: ${s.label}`);
+    b.setAttribute('aria-label', b.title);
+    b.onclick = () => { setPlay(false); setStep(i, true); };
+    tl.append(b);
+  });
+}
+
+function drawLegend(){
+  const L = $('legend'); L.innerHTML = '';
+  const cats = [['--gh','GitHub: repos, platform, bots'],[`--${cloud}`, cloud.toUpperCase() + ' managed service'],['--brk','Broker (our code)'],['--actor','Person'],['--atk','Attacker']];
+  for (const [c, t] of cats){ const s = h('span'); const sw = h('i', 'sw'); sw.style.borderColor = css(c); sw.style.background = `color-mix(in srgb, ${css(c)} 15%, transparent)`; s.append(sw, t); L.append(s); }
+  for (const k in KINDS){ const s = h('span'); const kd = h('i', 'kd'); kd.style.background = css(`--k-${k}`); s.append(kd, KINDS[k]); L.append(s); }
+}
+
+function setStep(i, settle){
+  const f = flow(), n = f.steps.length; si = Math.max(0, Math.min(i, n-1)); t0 = performance.now();
+  const s = step(), s0 = sceneStart(si);
+  for (const k in paths){
+    const p = paths[k], sk = f.steps[k], ki = Number(k);
+    if (ki === si){ p.style.stroke = kindColor(sk); p.style.strokeWidth = '3'; p.style.opacity = '1'; p.removeAttribute('stroke-dasharray'); }
+    else if (ki < si && ki >= s0){ p.style.stroke = kindColor(sk); p.style.strokeWidth = '1.6'; p.style.opacity = '.38'; p.removeAttribute('stroke-dasharray'); }
+    else { p.style.stroke = css('--line'); p.style.strokeWidth = '1.2'; p.style.opacity = '.55'; p.setAttribute('stroke-dasharray', '3 5'); }
+  }
+  for (const id in nodesEl){
+    const on = id === s.from || id === s.to;
+    nodesEl[id].g.classList.toggle('active', on);
+    nodesEl[id].box.setAttribute('filter', on ? 'url(#glow)' : '');
+  }
+  const label = s.gate ? 'check' : s.label, w = label.length * 6.9 + 22;
+  pktR.setAttribute('width', w); pktR.setAttribute('x', -w/2); pktR.style.fill = kindColor(s);
+  pktT.textContent = label; pktT.style.fill = css('--on');
+  trail.forEach(c => c.style.fill = kindColor(s));
+  xmark.setAttribute('opacity', 0);
+  document.querySelectorAll('#timeline .tick').forEach((b, k) => {
+    b.classList.toggle('cur', k === si);
+    b.style.background = k < si && k >= s0 ? kindColor(f.steps[k]) : (k === si ? `color-mix(in srgb, ${kindColor(f.steps[k])} 45%, var(--surface))` : css('--surface'));
+  });
+  drawDetail();
+  render(settle || !playing ? 1 : 0);
+}
+
+function paintGates(prog){
+  const gs = gateState(), s = step();
+  for (const gid in gateEls){
+    const ge = gateEls[gid], st = gs[gid];
+    let res = st;
+    if (st === 'current') res = prog >= 1 ? s.result : 'checking';
+    const col = res === 'pass' ? css('--pass') : res === 'fail' ? css('--fail') : res === 'checking' ? css('--brk') : css('--line');
+    ge.r.style.fill = res && res !== 'checking' ? `color-mix(in srgb, ${col} 14%, var(--surface))` : (res === 'checking' ? `color-mix(in srgb, ${col} 10%, var(--surface))` : css('--surface'));
+    ge.r.style.stroke = res ? col : css('--line'); ge.r.style.strokeWidth = st === 'current' ? '2' : '1';
+    ge.dot.style.stroke = col; ge.dot.style.fill = res === 'pass' || res === 'fail' ? col : css('--surface');
+    if (res === 'checking'){ const c = 2*Math.PI*Math.min(9, ge.r0); ge.dot.setAttribute('stroke-dasharray', `${c*prog} ${c}`); ge.dot.setAttribute('transform', `rotate(-90 ${ge.cx} ${ge.cy})`); }
+    else { ge.dot.removeAttribute('stroke-dasharray'); ge.dot.removeAttribute('transform'); }
+    const {cx, cy} = ge;
+    ge.mark.setAttribute('d', res === 'pass' ? `M${cx-4} ${cy} l3 3 l5 -6` : res === 'fail' ? `M${cx-4} ${cy-4} l8 8 M${cx+4} ${cy-4} l-8 8` : '');
+    ge.mark.style.stroke = css('--surface');
+  }
+}
+
+const ease = t => t < .5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2)/2;
+function render(prog){
+  const s = step();
+  paintGates(prog);
+  if (s.gate){
+    const ge = gateEls[s.gate];
+    pkt.setAttribute('transform', `translate(${NODES.broker.x + 92},${ge.y - 2}) scale(.85)`);
+    pkt.setAttribute('opacity', prog < 1 ? 1 : 0);
+    trail.forEach(c => c.setAttribute('opacity', 0));
+    pulse.setAttribute('cx', ge.cx); pulse.setAttribute('cy', ge.cy);
+    pulse.setAttribute('r', ge.r0 + 18*prog); pulse.setAttribute('opacity', prog < 1 ? (1-prog) : 0);
+    pulse.style.stroke = s.result === 'fail' && prog > .6 ? css('--fail') : css('--brk');
+    if (prog >= 1 && s.result === 'fail'){ xmark.setAttribute('transform', `translate(${NODES.broker.x + 92},${ge.cy})`); xmark.setAttribute('opacity', 1); }
+    return;
+  }
+  pulse.setAttribute('opacity', 0);
+  const p = paths[si]; if (!p) return;
+  const L = p.getTotalLength(), lim = s.blocked ? .7 : 1, e = ease(Math.min(prog, 1));
+  const at = t => p.getPointAtLength(L * Math.max(0, t) * lim);
+  const q = at(e);
+  pkt.setAttribute('transform', `translate(${q.x},${q.y})`);
+  trail.forEach((c, k) => { const tq = at(e - .05*(k+1)); c.setAttribute('cx', tq.x); c.setAttribute('cy', tq.y); c.setAttribute('opacity', prog > 0 && prog < 1 ? .55 - k*.15 : 0); });
+  if (s.blocked && prog >= 1){
+    xmark.setAttribute('transform', `translate(${q.x},${q.y})`); xmark.setAttribute('opacity', 1); pkt.setAttribute('opacity', 0);
+  } else pkt.setAttribute('opacity', 1);
+}
+
+function drawDetail(){
+  const f = flow(), s = step(), d = $('detail'); d.innerHTML = '';
+  d.append(h('h2', '', `Step ${si+1} of ${f.steps.length}`));
+  const sc = f.steps[sceneStart(si)].scene; if (sc) d.append(h('div', 'scene', sc));
+  const who = h('div', 'who');
+  if (s.gate){
+    const p = h('span', 'pill', (s.result === 'pass' ? 'PASS' : 'FAIL') + ' · ' + f.gates[s.gate]);
+    p.style.borderColor = s.result === 'pass' ? css('--pass') : css('--fail'); p.style.color = p.style.borderColor; who.append('Broker guardrail', p);
+  } else {
+    who.append(`${nodeName(s.from)} → ${nodeName(s.to)}`);
+    const p = h('span', 'pill', s.label); p.style.borderColor = kindColor(s); p.style.color = kindColor(s); who.append(p);
+    if (s.blocked){ const b = h('span', 'pill', 'BLOCKED'); b.style.borderColor = css('--fail'); b.style.color = css('--fail'); who.append(b); }
+  }
+  d.append(who, h('p', 'why', s.why));
+  if (s.proto) d.append(h('div', 'proto', v(s.proto)));
+  if (s.trace) d.append(h('div', 'proto', 'Port call: ' + s.trace + (s.repeat > 1 ? ' × ' + s.repeat : '')));
+  if (s.guard){
+    const g = h('div', 'guard');
+    const t = h('div', 't'); t.append(h('b', '', 'Threat: '), s.guard.threat);
+    const c = h('div', 'c'); c.append(h('b', '', 'Guardrail: '), s.guard.control);
+    g.append(t, c);
+    if (s.guard.tests && s.guard.tests.length){ const ch = h('div', 'chips'); s.guard.tests.forEach(id => { const x = h('span', 'chip', id); x.title = TESTS[id] || 'unknown test'; ch.append(x); }); g.append(ch); }
+    d.append(g);
+  }
+  if (s.ref) d.append(h('div', 'small', 'Spec: ' + s.ref));
+}
+
+/* Sync check: CI compares the trace keys of a flow with the port calls of the local end-to-end run. Here the trace is derived from the flow, optionally with one simulated drift. */
+const sig = s => s.gate ? `broker:${s.gate}:${s.result}` : (s.trace || `${s.from}>${s.to}`);
+function trace(){
+  const t = flow().steps.map(sig);
+  if (drift){ let k = flow().steps.findIndex(s => s.trace); if (k < 0) k = 0; t[k] = t[k] === 'ghapi.mint' ? 'store.reserve' : 'ghapi.mint'; }
+  return t;
+}
+function traceMismatch(){ const a = flow().steps.map(sig), b = trace(); for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return i; return -1; }
+function renderSync(){
+  const s = $('sync'), m = traceMismatch(), n = flow().steps.length; s.innerHTML = '';
+  if (m < 0){ const tr = flow().steps.filter(x => x.trace).length; s.append(h('span', 'ok', '✓ Matches. '), `${tr} of ${n} steps name a port call; CI compares them with the end-to-end trace.`); }
+  else {
+    const a = flow().steps.map(sig)[m], b = trace()[m];
+    s.append(h('span', 'bad', '✗ Drift at step ' + (m+1) + '. '), `Diagram says ${a}, code did ${b}. CI fails until the flow file or the code is fixed.`);
+  }
+  $('drift').classList.toggle('on', drift);
+}
+function renderModel(){
+  const errs = [], haveSpec = Object.keys(TESTS).length > 0;
+  let steps = 0; const tests = new Set();
+  for (const f of FLOWS) for (const s of f.steps){
+    steps++;
+    if (!NODES[s.from] || !NODES[s.to]) errs.push(`${f.id}: unknown node ${s.from}/${s.to}`);
+    if (s.gate && !f.gates[s.gate]) errs.push(`${f.id}: unknown gate ${s.gate}`);
+    if (!s.gate && !KINDS[s.kind]) errs.push(`${f.id}: unknown kind ${s.kind}`);
+    if (!s.gate && s.from === s.to) errs.push(`${f.id}: self step ${s.from}`);
+    (s.guard && s.guard.tests || []).forEach(t => { if (haveSpec && !TESTS[t]) errs.push(`${f.id}: unknown test ${t}`); tests.add(t); });
+  }
+  const missing = Object.keys(TESTS).filter(t => !tests.has(t));
+  const m = $('model'); m.innerHTML = '';
+  if (errs.length) m.append(h('span', 'bad', '✗ Flow file invalid: '), errs.join('; '));
+  else m.append(h('span', 'ok', '✓ Flow files valid. '), `${FLOWS.length} flows, ${steps} steps, ` + (haveSpec ? `${tests.size} of ${Object.keys(TESTS).length} acceptance tests shown` + (missing.length ? ` (not drawn: ${missing.join(', ')}).` : '.') : `${tests.size} acceptance tests shown.`));
+}
+
+const DUR = () => 1300 / speed, HOLD = () => 2600 / speed;
+function loop(now){
+  if (playing){
+    const e = now - t0, s = step(), dur = s.gate ? DUR()*0.8 : DUR();
+    render(Math.min(e / dur, 1));
+    if (e > dur + HOLD()){
+      if (si >= flow().steps.length - 1){ setPlay(false); }
+      else setStep(si + 1);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+function setPlay(p){ playing = p; $('play').textContent = p ? 'Pause' : 'Play'; t0 = performance.now(); if (!p) render(1); }
+
+const live = fn => (...a) => { if (FLOWS.length) return fn(...a); };
+$('play').onclick = live(() => { if (!playing && si >= flow().steps.length - 1){ setStep(0); } setPlay(!playing); if (playing) setStep(si); });
+$('next').onclick = live(() => { setPlay(false); setStep(si + 1, true); });
+$('prev').onclick = live(() => { setPlay(false); setStep(si - 1, true); });
+$('restart').onclick = live(() => { setStep(0); setPlay(true); setStep(0); });
+$('c-gcp').onclick = live(() => { cloud = 'gcp'; build(); });
+$('c-aws').onclick = live(() => { cloud = 'aws'; build(); });
+document.querySelectorAll('[data-sp]').forEach(b => b.onclick = live(() => { speed = Number(b.dataset.sp); drawTabs(); }));
+$('drift').onclick = live(() => { drift = !drift; renderSync(); drawTimeline(); setStep(si, true); });
+document.addEventListener('keydown', e => {
+  if (!FLOWS.length || (e.target.closest('button') && e.key === ' ')) return;
+  if (e.key === ' '){ e.preventDefault(); $('play').click(); }
+  else if (e.key === 'ArrowRight') $('next').click();
+  else if (e.key === 'ArrowLeft') $('prev').click();
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', live(build));
+
+function showError(msg){
+  const e = $('err'); e.hidden = false; e.textContent = msg;
+}
+async function getJSON(path){
+  let r;
+  try { r = await fetch(path); } catch (x){ throw new Error(`Could not fetch ${path} (${x.message}).`); }
+  if (!r.ok) throw new Error(`Could not fetch ${path}: HTTP ${r.status}.`);
+  try { return await r.json(); } catch (x){ throw new Error(`${path} is not valid JSON (${x.message}).`); }
+}
+// The test titles come from the SPEC table; the player still works without them.
+async function loadTests(){
+  try {
+    const r = await fetch(SPEC_MD); if (!r.ok) return;
+    let inTable = false;
+    for (const line of (await r.text()).split('\n')){
+      if (line.startsWith('### 17.2')) inTable = true;
+      else if (inTable && line.startsWith('#')) break;
+      else if (inTable){ const m = line.match(/^\|\s*(A-\d\d)\s*\|\s*([^|]*?)\s*\|/); if (m) TESTS[m[1]] = m[2]; }
+    }
+  } catch (x) { /* titles are optional */ }
+}
+async function main(){
+  const [index, nodes] = await Promise.all([getJSON(BASE + 'index.json'), getJSON(BASE + 'nodes.json')]);
+  FLOWS = await Promise.all(index.map(id => getJSON(BASE + id + '.json')));
+  await loadTests();
+  for (const n of nodes){
+    if (!LAYOUT[n.id]) throw new Error(`nodes.json: node ${n.id} has no layout in the player.`);
+    NODES[n.id] = {...LAYOUT[n.id], cat:n.category, badge:n.badge, name:n.name, sub:n.sub};
+  }
+  const bad = FLOWS.flatMap(f => f.steps.flatMap(s => [s.from, s.to]).filter(id => !NODES[id]));
+  if (bad.length) throw new Error('Flow files name unknown nodes: ' + [...new Set(bad)].join(', '));
+  build();
+  if (!reduce) setPlay(true);
+  requestAnimationFrame(loop);
+}
+main().catch(x => { FLOWS = []; showError('The flow files could not be loaded. ' + x.message + ' Serve the repository root (python3 -m http.server) and open /site/; file:// cannot fetch.'); });
+})();
+</script>
+</body>
+</html>

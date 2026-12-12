@@ -24,4 +24,4 @@ e2e:
 	@echo "not yet implemented"; exit 1
 
 flows:
-	@echo "not yet implemented"; exit 1
+	go run ./cmd/ibroker flows lint docs/flows

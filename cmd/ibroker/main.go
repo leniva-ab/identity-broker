@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/flows"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
@@ -20,7 +21,8 @@ const usage = `usage:
   ibroker policy validate <dir>
   ibroker policy test <dir>
   ibroker policy explain <dir> <role> <claims.json>
-  ibroker policy bundle <dir> <out.tar.gz>`
+  ibroker policy bundle <dir> <out.tar.gz>
+  ibroker flows lint [dir]`
 
 func run(args []string, stdout, stderr io.Writer) int {
 	switch {
@@ -31,9 +33,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runServe(stderr)
 	case len(args) >= 1 && args[0] == "policy":
 		return runPolicy(args[1:], stdout, stderr)
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "flows" && args[1] == "lint":
+		return runFlowsLint(args[2:], stdout, stderr)
 	}
 	fmt.Fprintln(stderr, usage)
 	return 2
+}
+
+// runFlowsLint checks dir (default docs/flows) against the SPEC next to it.
+func runFlowsLint(args []string, stdout, stderr io.Writer) int {
+	dir := "docs/flows"
+	if len(args) == 1 {
+		dir = args[0]
+	}
+	errs := flows.Lint(dir, filepath.Join(dir, "..", "SPEC.md"))
+	for _, err := range errs {
+		fmt.Fprintln(stderr, "error:", err)
+	}
+	if len(errs) > 0 {
+		return 1
+	}
+	fmt.Fprintln(stdout, "ok")
+	return 0
 }
 
 func runPolicy(args []string, stdout, stderr io.Writer) int {

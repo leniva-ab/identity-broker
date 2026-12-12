@@ -1,0 +1,36 @@
+[
+  {
+    "id": "job",
+    "category": "gh",
+    "badge": "REPO",
+    "name": "CI job",
+    "sub": "job"
+  },
+  {
+    "id": "broker",
+    "category": "brk",
+    "badge": "OUR CODE",
+    "name": "ibroker",
+    "sub": "mode"
+  },
+  {
+    "id": "kms",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP",
+      "aws": "AWS"
+    },
+    "name": {
+      "gcp": "Cloud KMS",
+      "aws": "AWS KMS"
+    },
+    "sub": "keys"
+  },
+  {
+    "id": "spare",
+    "category": "gh",
+    "badge": "X",
+    "name": "Spare",
+    "sub": "s"
+  }
+]

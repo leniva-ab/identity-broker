@@ -1,0 +1,40 @@
+{
+  "id": "f",
+  "name": "Fixture",
+  "mode": "exchange",
+  "goal": "A fixture flow.",
+  "gates": {
+    "g": "Gate"
+  },
+  "steps": [
+    {
+      "from": "job",
+      "to": "broker",
+      "kind": "data",
+      "label": "go",
+      "why": "Start."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "g",
+      "result": "pass",
+      "why": "Checked.",
+      "guard": {
+        "threat": "t",
+        "control": "c",
+        "tests": [
+          "A-01"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "sig",
+      "label": "sign",
+      "why": "Sign.",
+      "trace": "kms.explode"
+    }
+  ]
+}

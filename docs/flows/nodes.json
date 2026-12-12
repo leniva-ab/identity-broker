@@ -1,0 +1,166 @@
+[
+  {
+    "id": "job",
+    "category": "gh",
+    "badge": "REPO · WORKFLOW",
+    "name": "CI job",
+    "sub": "service-a · central workflow"
+  },
+  {
+    "id": "target",
+    "category": "gh",
+    "badge": "REPO",
+    "name": "service-a",
+    "sub": "rulesets · environments"
+  },
+  {
+    "id": "oidc",
+    "category": "gh",
+    "badge": "GITHUB PLATFORM",
+    "name": "GitHub OIDC",
+    "sub": "token.actions…"
+  },
+  {
+    "id": "policy",
+    "category": "gh",
+    "badge": "REPO · PER OWNER",
+    "name": "identity-broker-policy",
+    "sub": "rules · manifests · tests"
+  },
+  {
+    "id": "ghapi",
+    "category": "gh",
+    "badge": "GITHUB PLATFORM",
+    "name": "GitHub API",
+    "sub": "api · webhooks"
+  },
+  {
+    "id": "deploy",
+    "category": "gh",
+    "badge": "REPO · OPERATOR",
+    "name": "identity-broker-deploy",
+    "sub": "envs/gcp-dev · bundle pins"
+  },
+  {
+    "id": "admin",
+    "category": "actor",
+    "badge": "PERSON",
+    "name": "Owner admin",
+    "sub": "reviewer · browser"
+  },
+  {
+    "id": "bot",
+    "category": "gh",
+    "badge": "GITHUB APP · BOT",
+    "name": "Dependabot",
+    "sub": "opens dependency PRs"
+  },
+  {
+    "id": "attacker",
+    "category": "atk",
+    "badge": "ATTACKER",
+    "name": "Attacker",
+    "sub": "outsider or writer"
+  },
+  {
+    "id": "host",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · COMPUTE",
+      "aws": "AWS · COMPUTE"
+    },
+    "name": {
+      "gcp": "Cloud Run (2 services)",
+      "aws": "API Gateway → 2 Lambdas"
+    },
+    "sub": {
+      "gcp": "exchange · onboarding",
+      "aws": "throttled HTTP API · arm64"
+    }
+  },
+  {
+    "id": "broker",
+    "category": "brk",
+    "badge": "OUR CODE · ONE GO BINARY",
+    "name": "ibroker",
+    "sub": "one binary, one mode per service"
+  },
+  {
+    "id": "kms",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · KEY CUSTODY",
+      "aws": "AWS · KEY CUSTODY"
+    },
+    "name": {
+      "gcp": "Cloud KMS",
+      "aws": "AWS KMS"
+    },
+    "sub": "key per (owner, role)"
+  },
+  {
+    "id": "store",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · STATE",
+      "aws": "AWS · STATE"
+    },
+    "name": {
+      "gcp": "Firestore",
+      "aws": "DynamoDB"
+    },
+    "sub": "jti · deliveries · state · Apps"
+  },
+  {
+    "id": "secrets",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · SECRETS",
+      "aws": "AWS · SECRETS"
+    },
+    "name": {
+      "gcp": "Secret Manager",
+      "aws": "Secrets Manager"
+    },
+    "sub": "webhook secrets only"
+  },
+  {
+    "id": "logs",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · AUDIT",
+      "aws": "AWS · AUDIT"
+    },
+    "name": {
+      "gcp": "Cloud Logging → locked bucket",
+      "aws": "CloudWatch → S3 Object Lock"
+    },
+    "sub": "append-only audit"
+  },
+  {
+    "id": "wif",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · WORKLOAD IAM",
+      "aws": "AWS · WORKLOAD IAM"
+    },
+    "name": {
+      "gcp": "Workload Identity Federation",
+      "aws": "STS AssumeRoleWithWebIdentity"
+    },
+    "sub": "trust on repo ID, env, workflow"
+  },
+  {
+    "id": "runtime",
+    "category": "cloud",
+    "badge": {
+      "gcp": "GCP · WORKLOAD",
+      "aws": "AWS · WORKLOAD"
+    },
+    "name": {
+      "gcp": "Cloud Run + Binary Authorization",
+      "aws": "Lambda + code signing"
+    },
+    "sub": "runs attested artifacts only"
+  }
+]

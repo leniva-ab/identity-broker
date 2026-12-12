@@ -1,0 +1,444 @@
+{
+  "id": "deploy",
+  "name": "Protected deploy",
+  "mode": "exchange · deploy gate",
+  "goal": "A deployment to production passes four independent layers: environment reviewers, the broker gate, cloud OIDC trust and attested artifacts.",
+  "gates": {
+    "sig": "Webhook signature",
+    "dedupe": "Delivery not seen",
+    "deployment": "Deployment matches the event",
+    "head": "Branch head = deployed SHA",
+    "ref": "Branch is protected",
+    "checks": "Other checks green",
+    "rule": "Environment rule matches",
+    "freeze": "No change freeze"
+  },
+  "steps": [
+    {
+      "from": "job",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "job enters env production",
+      "why": "The central reusable deploy.yml runs on refs/heads/main. GitHub pauses the job at the production environment, which only protected branches may use. A tag deployment is rejected by the gate.",
+      "guard": {
+        "threat": "Deploy from an unprotected branch",
+        "control": "Layer 1: deployment branch rules",
+        "tests": []
+      }
+    },
+    {
+      "from": "admin",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "review: approve",
+      "why": "Layer 1: a required reviewer approves. Self-review is prevented and admins cannot bypass."
+    },
+    {
+      "from": "ghapi",
+      "to": "host",
+      "kind": "event",
+      "label": "deployment_protection_rule",
+      "why": "Layer 4: the deploy-gate App is a custom deployment protection rule, so GitHub asks the broker."
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "event",
+      "label": "POST /v1/webhooks/github",
+      "why": "The exchange service handles the event."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "find App registration",
+      "why": "The event names the deploy-gate App; its registration points to the key and the webhook secret.",
+      "trace": "store.get_registration_by_app"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "registration",
+      "why": "Owner, role and key reference. An unknown App is a rejected delivery."
+    },
+    {
+      "from": "broker",
+      "to": "secrets",
+      "kind": "data",
+      "label": "read webhook secret",
+      "why": "The one secret stored at rest, readable only by the exchange identity.",
+      "trace": "secrets.get",
+      "proto": {
+        "gcp": "Secret Manager AccessSecretVersion",
+        "aws": "Secrets Manager GetSecretValue"
+      }
+    },
+    {
+      "from": "secrets",
+      "to": "broker",
+      "kind": "secret",
+      "label": "secret",
+      "why": "Used only to check the signature."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "Signature valid.",
+      "guard": {
+        "threat": "Forged approval request",
+        "control": "HMAC signature",
+        "tests": [
+          "A-23"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "record delivery ID",
+      "why": "Conditional write.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "new",
+      "why": "First delivery."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "dedupe",
+      "result": "pass",
+      "why": "First delivery.",
+      "guard": {
+        "threat": "Replayed approval request",
+        "control": "Dedupe by delivery ID",
+        "tests": [
+          "A-24"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read deploy-gate registration",
+      "why": "The broker acts as the deploy-gate App. The registration holds the App ID and the key reference. No registration, or one that is not registered, means no token.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign deploy-gate JWT digest",
+      "why": "The broker builds the App JWT (iat −60 s, exp +9 min, iss App ID) and sends only its SHA-256 digest to the role's key.",
+      "trace": "kms.sign",
+      "proto": {
+        "gcp": "Cloud KMS AsymmetricSign, RSA_SIGN_PKCS1_2048_SHA256",
+        "aws": "AWS KMS Sign, RSASSA_PKCS1_V1_5_SHA_256, MessageType DIGEST"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "sig",
+      "label": "signature",
+      "why": "Only the signature comes back."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "find installation",
+      "why": "GET /app/installations, authenticated with the App JWT. The answer is cached for 15 minutes per owner and role, so a warm broker skips this call and the next one.",
+      "trace": "ghapi.find_installation"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "list installation repositories",
+      "why": "The repositories the App is installed on. The target repository must be one of them, and of the same owner.",
+      "trace": "ghapi.installation_repos"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "installation and repositories",
+      "why": "Installation ID and the repository list."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "POST access_tokens",
+      "why": "The broker asks GitHub for an installation token limited to one repository ID and deployments: write, actions: read and checks: read.",
+      "trace": "ghapi.mint"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "token",
+      "label": "token (≤ 1 h)",
+      "why": "GitHub returns the installation token. It stays in memory."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: token minted",
+      "why": "Every internal mint is audited with the hash of the token, never the token. If the write fails the broker revokes the token and stops.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read the deployment",
+      "why": "The payload only names a deployment. Environment, ref and commit SHA are read from the API.",
+      "trace": "ghapi.get_deployment"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "deployment",
+      "why": "Environment, ref, SHA."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "deployment",
+      "result": "pass",
+      "why": "The deployment's environment equals the event's, and its ref is a branch: a tag deployment, or a commit SHA, is rejected.",
+      "guard": {
+        "threat": "Gate fooled by a tag or a SHA named like a branch",
+        "control": "Only real branch deployments are judged",
+        "tests": [
+          "A-27"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read branch head",
+      "why": "The head of the named branch.",
+      "trace": "ghapi.branch_head"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "head SHA",
+      "why": "Current tip of the branch."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "head",
+      "result": "pass",
+      "why": "The branch head equals the deployed SHA, so the checks that follow describe the code that will ship.",
+      "guard": {
+        "threat": "Checks read for one commit, deploy of another",
+        "control": "Branch head must equal the deployed SHA",
+        "tests": [
+          "A-27"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "is the branch protected",
+      "why": "Branch protection and rulesets are read from the API.",
+      "trace": "ghapi.ref_protected"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "protected",
+      "why": "Yes or no."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "ref",
+      "result": "pass",
+      "why": "The branch is protected.",
+      "guard": {
+        "threat": "Deploy from an unprotected ref",
+        "control": "Gate requires a protected branch",
+        "tests": [
+          "A-27"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "which check suite is this run",
+      "why": "The run asking for approval has its own check suite, still waiting.",
+      "trace": "ghapi.run_check_suite"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "list check runs",
+      "why": "Every check run on the deployed commit.",
+      "trace": "ghapi.check_runs"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "check runs",
+      "why": "Status and conclusion of each."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "checks",
+      "result": "pass",
+      "why": "Every other check run completed with success, neutral or skipped. The requesting run's own check suite is ignored. No check runs at all is a rejection.",
+      "guard": {
+        "threat": "Deploy of a failing build",
+        "control": "Gate requires green checks; unknown means reject",
+        "tests": [
+          "A-27"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "pass",
+      "why": "The bundle has a rule for environment production on this repository and branch."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "freeze",
+      "result": "pass",
+      "why": "No change freeze from the bundle is active.",
+      "guard": {
+        "threat": "Deploy during a freeze",
+        "control": "Freeze windows in the signed bundle",
+        "tests": [
+          "A-27"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "answer: approved",
+      "why": "The broker approves through the deployment protection rule callback.",
+      "guard": {
+        "threat": "Gate fails open",
+        "control": "Any unknown state answers rejected",
+        "tests": [
+          "A-28"
+        ]
+      },
+      "trace": "ghapi.answer_deployment"
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: approved",
+      "why": "Recorded with the facts and whether GitHub took the answer.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "revoke the token",
+      "why": "The gate token is revoked.",
+      "trace": "ghapi.revoke"
+    },
+    {
+      "from": "ghapi",
+      "to": "job",
+      "kind": "data",
+      "label": "job continues",
+      "why": "Both layer 1 and layer 4 approved."
+    },
+    {
+      "from": "job",
+      "to": "oidc",
+      "kind": "data",
+      "label": "ID token (aud = cloud)",
+      "why": "The deploy job asks for an OIDC token for the cloud, not the broker."
+    },
+    {
+      "from": "oidc",
+      "to": "job",
+      "kind": "jwt",
+      "label": "OIDC JWT",
+      "why": "Names repository ID, environment production and the deploy workflow."
+    },
+    {
+      "from": "job",
+      "to": "wif",
+      "kind": "jwt",
+      "label": "exchange OIDC",
+      "why": "Layer 2: the cloud trusts this job only for repository_id, environment production and the central deploy workflow. The broker is not involved.",
+      "guard": {
+        "threat": "Another repo or workflow deploys",
+        "control": "Cloud trust conditions on IDs, environment and workflow",
+        "tests": []
+      },
+      "proto": {
+        "gcp": "STS token exchange through the Workload Identity Federation provider",
+        "aws": "sts:AssumeRoleWithWebIdentity with trust conditions on the token claims"
+      }
+    },
+    {
+      "from": "wif",
+      "to": "job",
+      "kind": "cred",
+      "label": "credentials (≤ 1 h)",
+      "why": "Short-lived cloud credentials, no keys stored."
+    },
+    {
+      "from": "job",
+      "to": "runtime",
+      "kind": "cred",
+      "label": "deploy image@sha256",
+      "why": "The job deploys the image built and attested from the deployed commit."
+    },
+    {
+      "from": "runtime",
+      "to": "job",
+      "kind": "sig",
+      "label": "accepted: attested",
+      "why": "Layer 3: the cloud verifies the artifact's attestation and refuses anything else.",
+      "guard": {
+        "threat": "Unreviewed or tampered artifact",
+        "control": "Only attested artifacts run",
+        "tests": []
+      },
+      "proto": {
+        "gcp": "Binary Authorization policy",
+        "aws": "Lambda code signing or a Kubernetes admission policy"
+      }
+    }
+  ]
+}

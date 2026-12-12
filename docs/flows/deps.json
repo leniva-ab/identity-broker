@@ -1,0 +1,481 @@
+{
+  "id": "deps",
+  "name": "Dependency PR",
+  "mode": "exchange · webhooks",
+  "goal": "Dependabot opens a patch PR. GitHub tells the broker at once; the broker checks the facts through the API, approves and enables auto-merge. No workflow, no schedule, no Actions minutes.",
+  "gates": {
+    "sig": "Webhook signature",
+    "dedupe": "Delivery not seen",
+    "rule": "Repo in deps rule",
+    "head": "Head SHA unchanged",
+    "author": "Author is Dependabot App",
+    "commits": "Commits GitHub-verified",
+    "change": "Patch/minor, manifests only"
+  },
+  "steps": [
+    {
+      "from": "bot",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "open PR lodash 4.17.21",
+      "why": "Dependabot opens a PR bumping lodash from 4.17.20 to 4.17.21 in service-a."
+    },
+    {
+      "from": "ghapi",
+      "to": "host",
+      "kind": "event",
+      "label": "pull_request.opened",
+      "why": "The deps-approve App subscribes to pull_request events, so GitHub posts the event to the broker immediately.",
+      "ref": "SPEC 7A"
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "event",
+      "label": "POST /v1/webhooks/github",
+      "why": "The exchange service handles webhooks."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "find App registration",
+      "why": "The event names the App it was sent to; the broker looks that App up.",
+      "trace": "store.get_registration_by_app"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "registration",
+      "why": "Owner, role and key reference. An unknown App is a rejected delivery."
+    },
+    {
+      "from": "broker",
+      "to": "secrets",
+      "kind": "data",
+      "label": "read webhook secret",
+      "why": "The one secret stored at rest, readable only by the exchange identity.",
+      "trace": "secrets.get",
+      "proto": {
+        "gcp": "Secret Manager AccessSecretVersion",
+        "aws": "Secrets Manager GetSecretValue"
+      }
+    },
+    {
+      "from": "secrets",
+      "to": "broker",
+      "kind": "secret",
+      "label": "secret",
+      "why": "Used only to check the signature."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "sig",
+      "result": "pass",
+      "why": "X-Hub-Signature-256 matches.",
+      "guard": {
+        "threat": "Forged event",
+        "control": "HMAC signature check",
+        "tests": [
+          "A-23"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "record delivery ID",
+      "why": "Conditional write of X-GitHub-Delivery, kept for seven days.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "new",
+      "why": "First delivery."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "dedupe",
+      "result": "pass",
+      "why": "Not processed before.",
+      "guard": {
+        "threat": "Replayed event",
+        "control": "Dedupe by delivery ID",
+        "tests": [
+          "A-24"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "rule",
+      "result": "pass",
+      "why": "The event is a non-draft opened, reopened or synchronize. service-a is listed in the owner's deps-approve rule targets in the signed bundle, and the rule has not expired. Nothing is read from GitHub before this passes."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read deps-approve registration",
+      "why": "To read the PR the broker acts as the deps-approve App. The registration holds the App ID and the key reference. No registration, or one that is not registered, means no token.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign deps-approve JWT digest",
+      "why": "The broker builds the App JWT (iat −60 s, exp +9 min, iss App ID) and sends only its SHA-256 digest to the role's key.",
+      "trace": "kms.sign",
+      "proto": {
+        "gcp": "Cloud KMS AsymmetricSign, RSA_SIGN_PKCS1_2048_SHA256",
+        "aws": "AWS KMS Sign, RSASSA_PKCS1_V1_5_SHA_256, MessageType DIGEST"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "sig",
+      "label": "signature",
+      "why": "Only the signature comes back."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "find installation",
+      "why": "GET /app/installations, authenticated with the App JWT. The answer is cached for 15 minutes per owner and role, so a warm broker skips this call and the next one.",
+      "trace": "ghapi.find_installation"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "list installation repositories",
+      "why": "The repositories the App is installed on. The target repository must be one of them, and of the same owner.",
+      "trace": "ghapi.installation_repos"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "installation and repositories",
+      "why": "Installation ID and the repository list."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "POST access_tokens",
+      "why": "The broker asks GitHub for an installation token limited to one repository ID and pull_requests: read and contents: read.",
+      "trace": "ghapi.mint"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "token",
+      "label": "token (≤ 1 h)",
+      "why": "GitHub returns the installation token. It stays in memory."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: token minted",
+      "why": "Every internal mint is audited with the hash of the token, never the token. If the write fails the broker revokes the token and stops.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read PR",
+      "why": "The event payload is only a hint. The PR is read again from the API with the read token.",
+      "trace": "ghapi.get_pr"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "PR facts",
+      "why": "State, author, head SHA, node ID."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "head",
+      "result": "pass",
+      "why": "The PR is open and its head SHA equals the one in the event, so nothing was pushed in between."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "is the author one of our Apps",
+      "why": "The author must be a Bot whose user ID is in deps_author_user_ids, and must not be the bot of any of the owner's role Apps. The broker checks every role's registration.",
+      "trace": "store.get_registration",
+      "repeat": 9
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "registrations",
+      "why": "No role App has this author's slug."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "author",
+      "result": "pass",
+      "why": "The PR comes from the Dependabot App, by user ID, and not from one of the owner's own Apps.",
+      "guard": {
+        "threat": "A writer or an own App opens a dependency-shaped PR",
+        "control": "Bot type and user ID allowlist; role Apps are never an approved author",
+        "tests": [
+          "A-25",
+          "A-30"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read commits",
+      "why": "Every commit is read through the API.",
+      "trace": "ghapi.pr_commits"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "commits",
+      "why": "Author, committer and verification of each commit."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "commits",
+      "result": "pass",
+      "why": "Every commit is authored by the Dependabot App, carries a valid GitHub verification, and is committed by the App or by GitHub's web-flow.",
+      "guard": {
+        "threat": "A writer pushes to the Dependabot branch with the bot's e-mail",
+        "control": "Author, committer and signature verified on every commit",
+        "tests": [
+          "A-25"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read changed files",
+      "why": "The file list with patches.",
+      "trace": "ghapi.pr_files"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "files",
+      "why": "Manifests, lock files and their diffs."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "change",
+      "result": "pass",
+      "why": "Only manifests and the lock files bound to the bumped packages changed. Lock file lines stay inside the bumped modules at the exact versions; 4.17.20 to 4.17.21 is a patch, read from the diff, not the title.",
+      "guard": {
+        "threat": "Major bump or code change hidden in a dependency PR, or a lock file that pulls in more",
+        "control": "File allowlist, version parse, lock file bound to the bumps",
+        "tests": [
+          "A-25"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read deps-approve registration",
+      "why": "A second token with only pull_requests: write approves. The registration holds the App ID and the key reference. No registration, or one that is not registered, means no token.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign deps-approve JWT digest",
+      "why": "The broker builds the App JWT (iat −60 s, exp +9 min, iss App ID) and sends only its SHA-256 digest to the role's key.",
+      "trace": "kms.sign",
+      "proto": {
+        "gcp": "Cloud KMS AsymmetricSign, RSA_SIGN_PKCS1_2048_SHA256",
+        "aws": "AWS KMS Sign, RSASSA_PKCS1_V1_5_SHA_256, MessageType DIGEST"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "sig",
+      "label": "signature",
+      "why": "Only the signature comes back."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "POST access_tokens",
+      "why": "The broker asks GitHub for an installation token limited to one repository ID and pull_requests: write.",
+      "trace": "ghapi.mint"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "token",
+      "label": "token (≤ 1 h)",
+      "why": "GitHub returns the installation token. It stays in memory."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: token minted",
+      "why": "Every internal mint is audited with the hash of the token, never the token. If the write fails the broker revokes the token and stops.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "approve (deps-approve)",
+      "why": "The broker approves the PR on the head SHA as the deps-approve App.",
+      "guard": {
+        "threat": "Broker approves its own PRs",
+        "control": "deps-approve never shares an App with pr-author; the approval names the head SHA",
+        "tests": [
+          "A-26"
+        ]
+      },
+      "trace": "ghapi.approve"
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read deps-merge registration",
+      "why": "A different App enables auto-merge. The registration holds the App ID and the key reference. No registration, or one that is not registered, means no token.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "sign deps-merge JWT digest",
+      "why": "The broker builds the App JWT (iat −60 s, exp +9 min, iss App ID) and sends only its SHA-256 digest to the role's key.",
+      "trace": "kms.sign",
+      "proto": {
+        "gcp": "Cloud KMS AsymmetricSign, RSA_SIGN_PKCS1_2048_SHA256",
+        "aws": "AWS KMS Sign, RSASSA_PKCS1_V1_5_SHA_256, MessageType DIGEST"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "sig",
+      "label": "signature",
+      "why": "Only the signature comes back."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "find installation",
+      "why": "GET /app/installations, authenticated with the App JWT. The answer is cached for 15 minutes per owner and role, so a warm broker skips this call and the next one.",
+      "trace": "ghapi.find_installation"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "list installation repositories",
+      "why": "The repositories the App is installed on. The target repository must be one of them, and of the same owner.",
+      "trace": "ghapi.installation_repos"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "installation and repositories",
+      "why": "Installation ID and the repository list."
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "POST access_tokens",
+      "why": "The broker asks GitHub for an installation token limited to one repository ID and pull_requests: write and contents: write.",
+      "trace": "ghapi.mint"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "token",
+      "label": "token (≤ 1 h)",
+      "why": "GitHub returns the installation token. It stays in memory."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: token minted",
+      "why": "Every internal mint is audited with the hash of the token, never the token. If the write fails the broker revokes the token and stops.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "enable auto-merge",
+      "why": "Auto-merge (squash) is enabled as the deps-merge App.",
+      "trace": "ghapi.auto_merge",
+      "proto": {
+        "gcp": "GraphQL enablePullRequestAutoMerge",
+        "aws": "GraphQL enablePullRequestAutoMerge"
+      }
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: approved",
+      "why": "Decision, facts and delivery ID recorded.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "token",
+      "label": "revoke the three tokens",
+      "why": "Every token the job minted is revoked, even if GitHub already hung up.",
+      "trace": "ghapi.revoke",
+      "repeat": 3
+    },
+    {
+      "from": "ghapi",
+      "to": "target",
+      "kind": "data",
+      "label": "merge when checks pass",
+      "why": "GitHub merges once required checks succeed. Nothing waits or polls."
+    }
+  ]
+}

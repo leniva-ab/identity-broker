@@ -1,0 +1,136 @@
+{
+  "id": "bundle",
+  "name": "Policy bundle",
+  "mode": "startup",
+  "goal": "A reviewed policy change reaches the broker only as an attested bundle whose hash the deployment pins.",
+  "gates": {
+    "pin": "Hash equals pin",
+    "schema": "Schema and workflow repos valid",
+    "ceiling": "Rules within manifests",
+    "cases": "roles.json and cases agree"
+  },
+  "steps": [
+    {
+      "from": "admin",
+      "to": "policy",
+      "kind": "data",
+      "label": "merge reviewed PR",
+      "why": "CODEOWNERS on policies/, apps/, tests/ and workflows. main has no bypass except owner admins."
+    },
+    {
+      "from": "policy",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "release bundle + attestation",
+      "why": "CI runs the schema check and every allow and deny test, builds the bundle deterministically, and the release workflow on main attests it.",
+      "guard": {
+        "threat": "A writer's branch builds a bundle",
+        "control": "Release only from main, attested",
+        "tests": []
+      }
+    },
+    {
+      "from": "deploy",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "download bundle",
+      "why": "The operator's identity-broker-deploy pipeline fetches the release asset."
+    },
+    {
+      "from": "ghapi",
+      "to": "deploy",
+      "kind": "sig",
+      "label": "bundle + attestation",
+      "why": "With its signed provenance."
+    },
+    {
+      "from": "deploy",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "gh attestation verify",
+      "why": "Checks repository, signer workflow release.yml, source ref refs/heads/main, GitHub-hosted runner.",
+      "guard": {
+        "threat": "Forged or branch-built bundle",
+        "control": "Strict attestation verification",
+        "tests": []
+      }
+    },
+    {
+      "from": "ghapi",
+      "to": "deploy",
+      "kind": "data",
+      "label": "verified",
+      "why": "Provenance matches."
+    },
+    {
+      "from": "deploy",
+      "to": "host",
+      "kind": "data",
+      "label": "deploy with pinned hash",
+      "why": "Approval-gated deploy on main writes the hash into deployment config."
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "data",
+      "label": "start",
+      "why": "Both services start with the bundle."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "pin",
+      "result": "pass",
+      "why": "SHA-256 of the archive equals the pin, checked before anything is parsed. The archive is size-capped and may hold only regular files under owner.yaml, policies, apps, tests and roles.json.",
+      "guard": {
+        "threat": "Swapped bundle",
+        "control": "Hash pin",
+        "tests": [
+          "A-19"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "schema",
+      "result": "pass",
+      "why": "Every policy file is valid, and every job_workflow_ref in a rule points into a repository listed in trusted_workflow_repositories.",
+      "guard": {
+        "threat": "A rule trusts a workflow from an unlisted repository",
+        "control": "Refused at bundle build and at broker start",
+        "tests": [
+          "A-31"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "ceiling",
+      "result": "pass",
+      "why": "No rule grants more than its App manifest.",
+      "guard": {
+        "threat": "Rule wider than the App",
+        "control": "Startup refuses",
+        "tests": [
+          "A-19"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "cases",
+      "result": "pass",
+      "why": "roles.json equals the one generated from the policy, and every allow and deny case in tests/ gives its expected answer."
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "bundle hash in every record",
+      "why": "The running policy is identified by its hash in every audit record."
+    }
+  ]
+}

@@ -1,0 +1,362 @@
+{
+  "id": "onboarding",
+  "name": "App onboarding",
+  "mode": "onboarding · imports only",
+  "goal": "Create the deps-approve App through GitHub's manifest flow and put its private key straight into KMS. No person or disk ever holds it.",
+  "gates": {
+    "anchor": "Onboarding anchor",
+    "key": "Role slot is empty",
+    "nonce": "state nonce valid",
+    "match": "App owner + permissions match",
+    "slot": "Slot still empty",
+    "wipe": "Key bytes zeroed"
+  },
+  "steps": [
+    {
+      "from": "admin",
+      "to": "policy",
+      "kind": "data",
+      "label": "run onboard.yml",
+      "why": "An owner admin starts onboarding for role deps-approve in identity-broker-policy. The environment needs approval; on a free personal account the actor must be the owner."
+    },
+    {
+      "from": "policy",
+      "to": "oidc",
+      "kind": "data",
+      "label": "ID token request",
+      "why": "The workflow asks GitHub for its OIDC token."
+    },
+    {
+      "from": "oidc",
+      "to": "policy",
+      "kind": "jwt",
+      "label": "OIDC JWT",
+      "why": "Names the workflow, ref, environment and actor."
+    },
+    {
+      "from": "policy",
+      "to": "host",
+      "kind": "jwt",
+      "label": "POST /v1/apps/onboarding",
+      "why": "Sent to the onboarding service, a separate cloud identity. The body names the role and whether this is a key rotation."
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "jwt",
+      "label": "request",
+      "why": "Onboarding mode."
+    },
+    {
+      "from": "broker",
+      "to": "oidc",
+      "kind": "data",
+      "label": "verify token (JWKS cached)",
+      "why": "Same verifier as the exchange: signature, issuer, audience, expiry, age.",
+      "trace": "oidc.verify"
+    },
+    {
+      "from": "oidc",
+      "to": "broker",
+      "kind": "data",
+      "label": "public keys",
+      "why": "Current keys."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "anchor",
+      "result": "pass",
+      "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow, environment. Policy rules are not needed.",
+      "guard": {
+        "threat": "Any workflow or repository starts an onboarding",
+        "control": "Anchor on IDs, workflow and environment in deployment config",
+        "tests": [
+          "A-03",
+          "A-20"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve jti",
+      "why": "The token ID is recorded for onboarding, so the same token cannot start twice.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "First use."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read role registration",
+      "why": "A first onboarding needs no registered App for the role. A rotation needs one.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "registration",
+      "why": "None yet, or the live one."
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "describe role slot",
+      "why": "The first onboarding targets key <owner_id>-deps-approve. A rotation alternates between that slot and its -next twin, so the live key is never the target. OpenTofu created both slots.",
+      "trace": "kms.describe",
+      "proto": {
+        "gcp": "GetCryptoKey: no enabled version",
+        "aws": "DescribeKey: KeyState PendingImport"
+      }
+    },
+    {
+      "from": "kms",
+      "to": "broker",
+      "kind": "data",
+      "label": "empty",
+      "why": "Ready for import."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "key",
+      "result": "pass",
+      "why": "The slot is empty. A registered App without rotate, or a slot that already holds a key, answers 409 ALREADY_ONBOARDED."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "state (10 min)",
+      "why": "Single-use random state, bound to owner, role and the chosen slot.",
+      "trace": "store.put_state"
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: onboarding started",
+      "why": "Role, slot and rotate flag recorded.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "policy",
+      "kind": "data",
+      "label": "one-time URL",
+      "why": "Works once, for ten minutes."
+    },
+    {
+      "from": "admin",
+      "to": "host",
+      "kind": "data",
+      "label": "open URL",
+      "why": "In the admin's browser."
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "data",
+      "label": "GET page",
+      "why": "Onboarding service."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "peek state",
+      "why": "The page only reads the state. It is consumed at the callback, so a reload does not burn it.",
+      "trace": "store.peek_state"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "state",
+      "why": "Owner, role and slot."
+    },
+    {
+      "from": "broker",
+      "to": "admin",
+      "kind": "data",
+      "label": "auto-post manifest",
+      "why": "Posts apps/deps-approve.yaml from the bundle to GitHub's new-App page for the org or personal account, under a strict content security policy."
+    },
+    {
+      "from": "admin",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "Create App",
+      "why": "Only an owner can create it."
+    },
+    {
+      "from": "ghapi",
+      "to": "host",
+      "kind": "data",
+      "label": "redirect ?code&state",
+      "why": "Back to the broker callback."
+    },
+    {
+      "from": "host",
+      "to": "broker",
+      "kind": "data",
+      "label": "callback",
+      "why": "Onboarding service."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "consume state",
+      "why": "Atomically, before anything else.",
+      "trace": "store.consume_state"
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "nonce",
+      "result": "pass",
+      "why": "Known, unused, unexpired.",
+      "guard": {
+        "threat": "Forged or replayed callback",
+        "control": "Single-use state checked first",
+        "tests": [
+          "A-12"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "POST conversions",
+      "why": "POST /app-manifests/{code}/conversions.",
+      "trace": "ghapi.convert_manifest"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "secret",
+      "label": "App, private key, webhook secret",
+      "why": "Returned once.",
+      "guard": {
+        "threat": "Key written to disk or logs",
+        "control": "Memory only, never logged",
+        "tests": [
+          "A-13"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "match",
+      "result": "pass",
+      "why": "The new App belongs to the anchor owner and has exactly the manifest's permissions and events.",
+      "guard": {
+        "threat": "Leaked URL used to create an App in another account",
+        "control": "Owner and permissions checked before import",
+        "tests": [
+          "A-21"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "describe role slot again",
+      "why": "Two starts can both pass the first check; the slot is read again before anything is written.",
+      "trace": "kms.describe"
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read role registration again",
+      "why": "A first onboarding must still have no registered App.",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "slot",
+      "result": "pass",
+      "why": "The slot is still empty and no App got registered meanwhile. Otherwise 409 ALREADY_ONBOARDED, nothing imported.",
+      "guard": {
+        "threat": "Two concurrent onboardings overwrite each other",
+        "control": "Slot and registration re-checked at callback",
+        "tests": [
+          "A-12"
+        ]
+      }
+    },
+    {
+      "from": "broker",
+      "to": "secrets",
+      "kind": "secret",
+      "label": "store webhook secret",
+      "why": "deps-approve is a webhook role, so its webhook secret is stored for signature checks. It is written before the import: a failure leaves the slot empty and the onboarding retryable. Non-webhook roles drop it.",
+      "trace": "secrets.put"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "sealed",
+      "label": "import wrapped key",
+      "why": "The adapter fetches KMS's wrapping key, seals the PKCS#8 key with it and imports it. From now on the key signs but can never be read back.",
+      "guard": {
+        "threat": "Exchange identity imports, or onboarding identity signs",
+        "control": "Two cloud identities with different KMS rights",
+        "tests": [
+          "A-22"
+        ]
+      },
+      "trace": "kms.import",
+      "proto": {
+        "gcp": "CreateImportJob RSA_OAEP_3072_SHA256_AES_256, then ImportCryptoKeyVersion, PKCS#8 DER",
+        "aws": "GetParametersForImport RSA_AES_KEY_WRAP_SHA_256, then ImportKeyMaterial, KEY_MATERIAL_DOES_NOT_EXPIRE"
+      }
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "App registration",
+      "why": "Owner ID, role, App ID, client ID, key reference. No secrets.",
+      "trace": "store.put_registration"
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: onboarded",
+      "why": "Recorded.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "wipe",
+      "result": "pass",
+      "why": "Buffers that held the key and the webhook secret are overwritten; the client secret is dropped."
+    },
+    {
+      "from": "admin",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "install on selected repos",
+      "why": "Never All repositories, never on the policy, org-config or deploy repositories."
+    }
+  ]
+}
