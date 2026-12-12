@@ -2,3 +2,5 @@
 .plans/
 .worktrees/
 .superpowers/
+/bin/
+coverage.out
