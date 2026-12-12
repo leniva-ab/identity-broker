@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -80,4 +81,13 @@ func toInt(v any) (int64, error) {
 		return n, nil
 	}
 	return 0, fmt.Errorf("not a number")
+}
+
+// ClaimsFromJSON reads a claims.json file with the same rules as a policy case.
+func ClaimsFromJSON(data []byte) (core.Claims, error) {
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		return core.Claims{}, err
+	}
+	return claimsFromMap(m)
 }

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -72,12 +71,12 @@ func decodeStrict(data []byte, v any) error {
 }
 
 type loader struct {
-	dir     string
+	fsys    fs.FS
 	entries map[string][]byte
 }
 
 func (l *loader) read(rel string) ([]byte, error) {
-	b, err := os.ReadFile(filepath.Join(l.dir, filepath.FromSlash(rel)))
+	b, err := fs.ReadFile(l.fsys, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +102,8 @@ func (l *loader) sha() string {
 }
 
 // yamlFiles lists the .yaml files of a directory; anything else in it is an error.
-func yamlFiles(dir, rel string) ([]string, error) {
-	entries, err := os.ReadDir(filepath.Join(dir, rel))
+func yamlFiles(fsys fs.FS, rel string) ([]string, error) {
+	entries, err := fs.ReadDir(fsys, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +119,12 @@ func yamlFiles(dir, rel string) ([]string, error) {
 
 // LoadDir loads and validates an owner directory (SPEC §5.3). Any problem is an error.
 func LoadDir(dir string) (*Bundle, error) {
-	l := &loader{dir: dir}
+	return LoadFS(os.DirFS(dir))
+}
+
+// LoadFS loads and validates an owner bundle from a file system rooted at the owner directory.
+func LoadFS(fsys fs.FS) (*Bundle, error) {
+	l := &loader{fsys: fsys}
 	b := &Bundle{
 		Policies:  map[string]RolePolicy{},
 		Manifests: map[string]Manifest{},
@@ -138,7 +142,7 @@ func LoadDir(dir string) (*Bundle, error) {
 		return nil, fmt.Errorf("owner.yaml: %w", err)
 	}
 
-	names, err := yamlFiles(dir, "policies")
+	names, err := yamlFiles(fsys, "policies")
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +170,7 @@ func LoadDir(dir string) (*Bundle, error) {
 		}
 	}
 
-	names, err = yamlFiles(dir, "apps")
+	names, err = yamlFiles(fsys, "apps")
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +219,7 @@ func LoadDir(dir string) (*Bundle, error) {
 }
 
 func (l *loader) loadCases(b *Bundle) error {
-	entries, err := os.ReadDir(filepath.Join(l.dir, "tests"))
+	entries, err := fs.ReadDir(l.fsys, "tests")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -227,7 +231,7 @@ func (l *loader) loadCases(b *Bundle) error {
 		if !e.IsDir() || !isRole(role) {
 			return fmt.Errorf("tests/%s: unknown role directory", role)
 		}
-		files, err := yamlFiles(l.dir, "tests/"+role)
+		files, err := yamlFiles(l.fsys, "tests/"+role)
 		if err != nil {
 			return err
 		}
