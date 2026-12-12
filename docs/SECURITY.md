@@ -40,8 +40,8 @@ Repository writers of target repositories are inside the threat model: they can 
 | TH-04 | Writer runs a privileged role from a branch or PR | Write roles require a protected ref and a reusable workflow from a trusted workflow repository; `pull_request_target` denied unless listed | A-05, A-06, A-10, A-31 |
 | TH-05 | Writer influences dependency automation | It runs inside the broker on webhooks; the broker re-reads author App ID, changed files, version bumps and head SHA through the API | A-25 |
 | TH-05a | Forged or replayed webhook | `X-Hub-Signature-256` check; dedupe by `X-GitHub-Delivery`; payload never trusted | A-23, A-24 |
-| TH-05b | Writer pushes to a Dependabot branch to sneak in code | Head SHA must equal the event's; author check on every commit; only manifest and lock files allowed; GitHub dismisses stale approvals on push (org-config) | A-25 |
-| TH-05c | Unsafe deployment | Four layers (SPEC §9); gate rejects on unknown state | A-27, A-28 |
+| TH-05b | Writer pushes to a Dependabot branch to sneak in code | Head SHA must equal the event's; every commit must be GitHub-verified and authored by the bot (committer the bot or `web-flow`; blocked on SP-15 for real repositories); only modified manifest and lock files allowed, lock-file changes bound to the bumped packages, npm `0.0.x` never auto-approved; GitHub dismisses stale approvals on push (org-config) | A-25 |
+| TH-05c | Unsafe deployment | Four layers (SPEC §9); gate rejects on unknown state; approves branch deployments only (tag deployments rejected in v1), requires the branch head to equal the deployed SHA and ignores the requesting run's own check suite | A-27, A-28 |
 | TH-06 | Repository grants itself access | Only attested bundles count | A-16, A-19 |
 | TH-07 | Forged bundle from a branch | Attestation verified for repository, signer workflow, `refs/heads/main`, GitHub-hosted runner | Deploy pipeline test |
 | TH-08 | Rename takes over a name | Rules and targets use IDs; the owner is fixed by bundle; names resolved through the installation | A-09 |
@@ -50,7 +50,7 @@ Repository writers of target repositories are inside the threat model: they can 
 | TH-11 | Leaked onboarding URL used for another App | Conversion owner and permissions must equal the anchor and manifest before import | A-21 |
 | TH-12 | Key leak during onboarding | Anchor, single-use state, direct import, buffer wipe, no key bytes in logs | A-12, A-13 |
 | TH-13 | Fail open | Every unavailable dependency returns 503; failed audit revokes the token | A-11, A-18 |
-| TH-14 | Self-approval of broker-authored PRs | The broker never approves PRs authored by any role App; only Dependabot or Renovate authors (App ID via API); `pr-author` PRs need a human | A-30 |
+| TH-14 | Self-approval of broker-authored PRs | The broker never approves PRs authored by any role App; only Dependabot or Renovate authors (bot user ID via API, commits GitHub-verified); `pr-author` PRs need a human | A-30 |
 | TH-15 | Stolen installation token | One repository default, minimal permissions, ≤ 1 h, revoked at job end, rulesets allow privileged changes only for the right App | A-15, SP-6 |
 | TH-16 | Untrusted step in a token-holding job | Write-role jobs are reusable workflows from a trusted workflow repository; callers add no steps | Rule defaults |
 | TH-17 | "Protected" ref that anyone can push | Event-driven guardrail check covers every ref a rule depends on | A-29 |

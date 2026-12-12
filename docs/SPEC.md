@@ -200,7 +200,7 @@ Every rule has at least one allow and one deny case (claims plus request, expect
 | `org-admin` | Apply org-config, including repository creation; its App sends ruleset and installation webhooks for the guardrail check (§8) | `administration: write`, `organization_administration: read`, `contents: write`, `workflows: write` | Apply rule: org-config repository, `main`, approval-gated environment, `administration: write` only. Seed rule (§8.1): `contents: write`, `workflows: write` only, one empty repository |
 | `governance` | Post the central PR-policy result as a check run | `checks: write`, `statuses: write`, `contents: read`, `pull_requests: read`; no bypass | `pr-policy.yml` from `shared-workflows` at `refs/heads/main`, event `pull_request`, same repository. Protected ref not required because PRs run on `refs/pull/*`; the central workflow's code decides the result |
 | `reporter` | Push `contract-results.json` to `platform-manifest` (§15.1) | `contents: write` on `platform-manifest` only | `report.yml` from `shared-workflows`, protected `main` of the reporting repository. A ruleset lets only this App write the `status` branch |
-| `deploy-gate` | Custom deployment protection rule; its App sends `deployment_protection_rule` webhooks | `deployments: write`, `actions: read`, `checks: read` | Inside the broker (§9) |
+| `deploy-gate` | Custom deployment protection rule; its App sends `deployment_protection_rule` webhooks | `deployments: write`, `actions: read`, `checks: read` | Inside the broker (§9). Approves branch deployments only; tag deployments are rejected in v1 |
 
 Webhook roles run inside the broker, so writers of a target repository cannot influence them, and they cost no Actions minutes. No role uses `schedule`.
 
@@ -227,7 +227,7 @@ The anchor is deployment config, not policy: owner ID, policy repository ID, onb
 
 GitHub allows up to 25 keys per App and no expiry, but new keys can only be generated in the web UI, which hands the key file to a person. Keys in KMS cannot be exported, so the realistic risks are misuse of the broker's cloud identity or a leak on GitHub's side, not key theft.
 
-- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key. GCP gets a new key version; on AWS OpenTofu first adds a new key generation (imported AWS keys cannot take new material). org-config moves ruleset bypass entries to the new App ID from the App registry; an admin installs the new App on the same repositories (one click; no install API exists for org-owned Apps); then the old App is deleted and its key scheduled for destruction.
+- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key. The key is imported into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. org-config moves ruleset bypass entries to the new App ID from the App registry; an admin installs the new App on the same repositories (one click; no install API exists for org-owned Apps); then the old App is deleted and its key scheduled for destruction.
 - **When:** on suspected compromise, when broker operators change, and yearly.
 - **Emergency first:** suspend the App installation in GitHub (immediate), then rotate.
 - **Same-App key rotation** (admin generates a key in the UI; a local tool wraps it with the KMS import key and deletes the file) is a documented last resort only, because a laptop briefly holds the key.
@@ -238,7 +238,7 @@ The `deps-approve` App subscribes to `pull_request` events. GitHub sends them to
 
 1. Verify `X-Hub-Signature-256` with the App's webhook secret. Reject on mismatch.
 2. Deduplicate by `X-GitHub-Delivery` with a conditional write; a repeat is acknowledged and ignored.
-3. Treat the payload only as a hint. For `opened`, `reopened` and `synchronize`, re-read the PR through the API and require all of: the author is the Dependabot or Renovate App (by App ID), the head branch is unchanged since the event, the PR changes only dependency manifests and lock files, and every bumped package moves by patch or minor only (parsed from the PR's file diff, not its title). The repository must be in a `deps` rule's targets in the owner's bundle.
+3. Treat the payload only as a hint. For `opened`, `reopened` and `synchronize`, re-read the PR through the API and require all of: the author is the Dependabot or Renovate App (by App ID), the head branch is unchanged since the event, the PR changes only dependency manifests and lock files (only modified files; added, removed or renamed files are refused), every commit is GitHub-verified and authored by the bot (committer the bot or `web-flow`), lock-file changes are bound to the bumped packages (a lock entry that is not a bumped package is refused), and every bumped package moves by patch or minor only (parsed from the PR's file diff, not its title; npm `0.0.x` versions are never auto-approved). The repository must be in a `deps` rule's targets in the owner's bundle.
 4. Approve the PR as `deps-approve`.
 5. Enable auto-merge as `deps-merge` (GitHub merges once required checks and reviews pass; nothing waits or polls).
 6. Write the audit record. Any failed check, unknown state or API error means no action, an audit record, and a 200 to GitHub (GitHub does not retry on 200; the next push event re-evaluates).
@@ -276,7 +276,7 @@ Four layers. Each one alone is bypassable; together they are not.
 1. **GitHub environment** (org-config): deployment branches and tags limited to protected refs; required reviewers with self-review prevented; administrators cannot bypass.
 2. **Cloud trust:** deploy jobs authenticate with the cloud's own GitHub OIDC trust (GCP Workload Identity Federation, AWS `AssumeRoleWithWebIdentity`), conditioned on `repository_id`, `environment` and `job_workflow_ref` of a central reusable deploy workflow in `shared-workflows`; sessions of at most one hour. The broker is not in this path.
 3. **Attested artifacts only:** artifacts carry GitHub artifact attestations from a protected ref; the cloud refuses anything else (GCP Binary Authorization; AWS Lambda code signing or a Kubernetes admission policy).
-4. **Broker gate** (`deploy-gate`, custom deployment protection rule): on `deployment_protection_rule` events the broker verifies the signature, deduplicates, then checks through the API that the ref is protected, all check runs on the commit succeeded, the environment's rule in the bundle matches, and no change freeze from the bundle is active. It answers `approved` or `rejected` with a reason through the deployment protection rule API. Unknown state means `rejected`.
+4. **Broker gate** (`deploy-gate`, custom deployment protection rule): on `deployment_protection_rule` events the broker verifies the signature, deduplicates, then checks through the API that the deployment is for a branch (tag deployments are rejected in v1) whose head equals the deployed SHA, that the branch is protected, all check runs on the commit succeeded (the requesting run's own check suite is ignored), the environment's rule in the bundle matches, and no change freeze from the bundle is active. It answers `approved` or `rejected` with a reason through the deployment protection rule API. Unknown state means `rejected`.
 
 ### 9.1 Plan capabilities
 
@@ -375,7 +375,7 @@ The product, repository and Go module are `identity-broker`. The binary and CLI 
 | GCP CLI | gcloud, owner's personal profile with isolated `CLOUDSDK_CONFIG` | 594.0.0 |
 | GCP | Cloud Run (max instances capped), Cloud KMS imported `RSA_SIGN_PKCS1_2048_SHA256`, Firestore Native, Secret Manager (webhook secrets only), Cloud Logging sink to a bucket with retention lock | — |
 | AWS | Lambda `provided.al2023` arm64 behind API Gateway HTTP API with throttling, AWS KMS `RSA_2048` `SIGN_VERIFY` origin `EXTERNAL`, DynamoDB on-demand, Secrets Manager (webhook secrets only), CloudWatch Logs export to S3 with Object Lock | — |
-| AWS emulator | `aws/aws-emulator`, telemetry off; Floci as fallback | v1.0.385 |
+| AWS emulator | `aws/aws-emulator`, telemetry off; Floci as fallback. No published container image: built from the pinned RPM | v1.0.1213 |
 | GCP emulators | Firestore emulator; fake signer for KMS (floci-gcp optional) | — |
 
 Pin exact versions and checksums at implementation time.
@@ -464,7 +464,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-29 | Ruleset event adds an unexpected bypass actor, or removes protection from a ref a rule depends on | Alert audit record |
 | A-30 | Dependency-shaped PR authored by one of the owner's role Apps | No approval, audit record |
 | A-31 | Rule's `job_workflow_ref` points into a repository not in `trusted_workflow_repositories` | Bundle refused at build and at broker start |
-| A-32 | `governance` token requested from a workflow other than `pr-policy.yml` at `refs/heads/main`, or for another repository | 403 `NO_MATCHING_RULE` |
+| A-32 | `governance` token requested from a workflow other than `pr-policy.yml` at `refs/heads/main`, or for another repository | 403 `NO_MATCHING_RULE` (other workflow) or 403 `SCOPE_EXCEEDS_POLICY` (other repository) |
 | A-33 | Seed-rule token requested for a repository that already has commits, or from a workflow other than `repo-templates`'s `seed.yml` | 403 |
 
 ### 17.3 Spikes (M0)
@@ -473,7 +473,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 |---|---|
 | SP-1 | Cloud KMS import of a GitHub App RSA key as `RSA_SIGN_PKCS1_2048_SHA256`; GitHub accepts the JWT; can `importer` be granted per key |
 | SP-2 | Same on AWS KMS with `RSA_AES_KEY_WRAP_SHA_256` and `RSASSA_PKCS1_V1_5_SHA_256` |
-| SP-3 | `aws/aws-emulator` supports SP-2's calls from the Go SDK, and Lambda behind API Gateway |
+| SP-3 | `aws/aws-emulator` supports SP-2's calls from the Go SDK, and Lambda behind API Gateway. Status: KMS import and sign verified on the emulator (local, Phase 1); Lambda behind API Gateway is not supported by the emulator and stays open for SP-2 on real AWS |
 | SP-4 | GitHub App approval counts toward required reviews |
 | SP-5 | GitHub App deletion through the API |
 | SP-6 | `DELETE /installation/token` takes effect immediately for current token formats |
@@ -485,13 +485,15 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | SP-12 | Which webhook events report ruleset, branch protection and installation-repository changes for an org and a personal account |
 | SP-13 | A required status check can be bound to the `governance` App as expected source on GitHub Free public repositories |
 | SP-14 | A repository created with an installation token of an App installed on selected repositories is added to that installation |
+| SP-15 | A repository writer cannot create a GitHub-verified commit authored or committed as the Dependabot or Renovate bot, or as `web-flow`, on the bot branch. Until this is confirmed, `deps-approve` is not enabled on real repositories |
+| SP-16 | The rules/branches and branches endpoints work with `metadata: read` for Apps; whether the requesting Actions deploy job creates a waiting check run on the deployed SHA; the deployment ref format for Actions tag deployments |
 
 ### 17.4 Verification phases
 
 | Phase | Needs | Covers |
 |---|---|---|
 | 1. Local | Docker | M1–M8 on fakes and emulators: unit, contract, policy, local end-to-end, trace check, A-01..A-33 except A-22 |
-| 2. Real GitHub, no cloud | Public `leniva-ab` test repositories, throwaway test Apps | SP-4..SP-14; broker on the laptop with the fake signer; webhooks through a tunnel (smee.io) |
+| 2. Real GitHub, no cloud | Public `leniva-ab` test repositories, throwaway test Apps | SP-4..SP-16; broker on the laptop with the fake signer; webhooks through a tunnel (smee.io) |
 | 3. Real GCP | Owner-created dev project with billing and budget | SP-1, dev deploy, real end-to-end, A-22 |
 
 v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-3 against `aws/aws-emulator`). A real AWS account is tried within v1, never the owner's work account. The machine's AWS CLI login is never used.
@@ -500,7 +502,7 @@ v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-
 
 | Milestone | Content | Exit |
 |---|---|---|
-| M0 | Spikes SP-1..SP-14 | Answers recorded here |
+| M0 | Spikes SP-1..SP-16 | Answers recorded here |
 | M1 | Domain, OIDC verifier, policy engine with tests and `explain`, fakes | Unit tests; A-01..A-10, A-16, A-17, A-20 in process |
 | M2 | GitHub SCM adapter on the fake | A-14, A-18 |
 | M3 | GCP adapters, Cloud Run | Contract tests on emulators |
