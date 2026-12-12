@@ -81,9 +81,9 @@ flowchart LR
 | Part | GCP | AWS |
 |---|---|---|
 | Host | Two Cloud Run services (exchange, onboarding), public ingress, max instances capped | Two Lambdas (arm64) behind API Gateway HTTP API with throttling |
-| Keys | Cloud KMS key ring for the broker; key `<owner_id>-<role>`; exchange SA `signerVerifier` per key; onboarding SA `importer` (per key if SP-1 allows, else key ring plus an alert on every import) | AWS KMS key `<owner_id>-<role>`, origin `EXTERNAL`; key policy: `kms:Sign`, `kms:GetPublicKey` for exchange; `GetParametersForImport`, `ImportKeyMaterial`, `DescribeKey` for onboarding |
+| Keys | Cloud KMS key ring for the broker; key `<owner_id>-<role>`; exchange SA `signerVerifier` per key, plus `cloudkms.cryptoKeyVersions.list` and `.get` on its keys (a custom role, or `roles/cloudkms.viewer` per key; to confirm in SP-1); onboarding SA `importer` (per key if SP-1 allows, else key ring plus an alert on every import) | AWS KMS key `<owner_id>-<role>`, origin `EXTERNAL`; key policy: `kms:Sign`, `kms:GetPublicKey` for exchange; `GetParametersForImport`, `ImportKeyMaterial`, `DescribeKey` for onboarding |
 | State | Firestore Native | DynamoDB on-demand |
-| Webhook secrets | Secret Manager; exchange SA reads, onboarding SA writes | Secrets Manager; same split |
+| Webhook secrets | Secret Manager; exchange SA reads, onboarding SA writes. OpenTofu pre-creates both `<owner>-<role>-webhook` and `<owner>-<role>-next-webhook` secrets, so onboarding needs only `secretVersionAdder` | Secrets Manager; same split |
 | Audit | Cloud Logging sink to a bucket with retention lock | CloudWatch Logs export to S3 with Object Lock |
 | Alerts | Cloud Audit Logs on KMS sign and import | CloudTrail on KMS sign and import |
 

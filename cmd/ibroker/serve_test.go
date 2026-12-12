@@ -175,3 +175,20 @@ func TestBuildHandlerExchangeModeWiresWebhooks(t *testing.T) {
 		t.Fatalf("webhook route: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestServeGCPRefusesEmulatorHost(t *testing.T) {
+	bp, sha := buildBundle(t)
+	cfg := writeConfig(t, "gcp", bp, sha)
+	t.Setenv("IBROKER_CONFIG", cfg)
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "127.0.0.1:1")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "FIRESTORE_EMULATOR_HOST") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	// With the explicit opt-in the guard passes and the next check (gcp section) speaks.
+	t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
+	code, _, errs = exec("serve")
+	if code != 1 || strings.Contains(errs, "refusing") || !strings.Contains(errs, "gcp.project") {
+		t.Fatalf("with opt-in: code=%d err=%q", code, errs)
+	}
+}

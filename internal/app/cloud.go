@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	auditgcp "github.com/leniva-ab/identity-broker/internal/audit/gcp"
 	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
@@ -31,7 +32,26 @@ func CloudAdapters(ctx context.Context, cfg *config.Config) (Adapters, error) {
 	return Adapters{}, fmt.Errorf("cloud %q: cloud adapter not built yet", cfg.Cloud)
 }
 
+// emulatorEnv are the variables that make the Google SDKs talk to a local emulator without credentials.
+var emulatorEnv = []string{"FIRESTORE_EMULATOR_HOST", "PUBSUB_EMULATOR_HOST", "STORAGE_EMULATOR_HOST", "SPANNER_EMULATOR_HOST", "BIGTABLE_EMULATOR_HOST", "DATASTORE_EMULATOR_HOST"}
+
+// checkNoEmulator stops a production start that inherited an emulator endpoint.
+func checkNoEmulator() error {
+	if os.Getenv("IBROKER_ALLOW_EMULATOR") == "1" {
+		return nil
+	}
+	for _, v := range emulatorEnv {
+		if os.Getenv(v) != "" {
+			return fmt.Errorf("%s is set; refusing to use an emulator on gcp (set IBROKER_ALLOW_EMULATOR=1 to allow)", v)
+		}
+	}
+	return nil
+}
+
 func buildGCP(ctx context.Context, g config.GCPConfig) (Adapters, error) {
+	if err := checkNoEmulator(); err != nil {
+		return Adapters{}, err
+	}
 	if g.Project == "" {
 		return Adapters{}, errors.New("gcp.project is required when cloud is gcp")
 	}

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"strings"
+	"sync"
 	"time"
 
 	kms "cloud.google.com/go/kms/apiv1"
@@ -43,7 +44,20 @@ type Custody struct {
 	protection    kmspb.ProtectionLevel
 	pollInterval  time.Duration
 	importTimeout time.Duration
+	now           func() time.Time
+
+	mu    sync.Mutex
+	cache map[string]cachedVersion
 }
+
+// cachedVersion is the resolved ENABLED version of a key; it spares a list call per signature.
+type cachedVersion struct {
+	name    string
+	expires time.Time
+}
+
+// versionTTL bounds how long a resolved version name is trusted.
+const versionTTL = 5 * time.Minute
 
 var _ core.KeyCustody = (*Custody)(nil)
 
@@ -54,6 +68,9 @@ type Option func(*Custody)
 func WithProtectionLevel(p kmspb.ProtectionLevel) Option {
 	return func(c *Custody) { c.protection = p }
 }
+
+// WithClock sets the time source of the version cache.
+func WithClock(now func() time.Time) Option { return func(c *Custody) { c.now = now } }
 
 // WithPollInterval sets how often Import polls an import job or a key version.
 func WithPollInterval(d time.Duration) Option { return func(c *Custody) { c.pollInterval = d } }
@@ -76,6 +93,7 @@ func NewWithClient(c *kms.KeyManagementClient, keyRing string, opts ...Option) *
 		client: c, keyRing: strings.TrimRight(keyRing, "/"),
 		protection:   kmspb.ProtectionLevel_SOFTWARE,
 		pollInterval: defaultPollInterval, importTimeout: defaultImportTimeout,
+		now: time.Now, cache: map[string]cachedVersion{},
 	}
 	for _, o := range opts {
 		o(k)
@@ -143,37 +161,68 @@ func (k *Custody) Describe(ctx context.Context, keyRef string) (core.KeyState, e
 	return core.KeyEnabled, nil
 }
 
+// resolve returns the single ENABLED version of the key, from the cache while it is fresh.
+func (k *Custody) resolve(ctx context.Context, keyRef, name string) (string, error) {
+	k.mu.Lock()
+	c, ok := k.cache[keyRef]
+	k.mu.Unlock()
+	if ok && k.now().Before(c.expires) {
+		return c.name, nil
+	}
+	vs, exists, err := k.versions(ctx, name)
+	if err != nil {
+		return "", gcpx.Wrap("kms list versions", err)
+	}
+	if !exists {
+		return "", fmt.Errorf("key %q: not found", keyRef)
+	}
+	en := enabled(vs)
+	if len(en) != 1 {
+		return "", fmt.Errorf("key %q: want exactly one enabled version, have %d", keyRef, len(en))
+	}
+	k.mu.Lock()
+	k.cache[keyRef] = cachedVersion{name: en[0].Name, expires: k.now().Add(versionTTL)}
+	k.mu.Unlock()
+	return en[0].Name, nil
+}
+
+func (k *Custody) forget(keyRef string) {
+	k.mu.Lock()
+	delete(k.cache, keyRef)
+	k.mu.Unlock()
+}
+
 func (k *Custody) SignPKCS1v15SHA256(ctx context.Context, keyRef string, digest [32]byte) ([]byte, error) {
 	name, err := k.keyName(keyRef)
 	if err != nil {
 		return nil, err
 	}
-	vs, exists, err := k.versions(ctx, name)
-	if err != nil {
-		return nil, gcpx.Wrap("kms list versions", err)
+	for attempt := 0; ; attempt++ {
+		ver, err := k.resolve(ctx, keyRef, name)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := k.client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
+			Name:         ver,
+			Digest:       &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: digest[:]}},
+			DigestCrc32C: wrapperspb.Int64(int64(crc32.Checksum(digest[:], crcTable))),
+		})
+		if err != nil {
+			// A rotated or disabled version: re-resolve once before giving up.
+			if attempt == 0 && (isCode(err, codes.FailedPrecondition) || isCode(err, codes.NotFound)) {
+				k.forget(keyRef)
+				continue
+			}
+			return nil, gcpx.Wrap("kms sign", err)
+		}
+		if !resp.VerifiedDigestCrc32C {
+			return nil, errors.New("kms sign: digest was corrupted in transit")
+		}
+		if resp.SignatureCrc32C == nil || resp.SignatureCrc32C.Value != int64(crc32.Checksum(resp.Signature, crcTable)) {
+			return nil, errors.New("kms sign: signature was corrupted in transit")
+		}
+		return resp.Signature, nil
 	}
-	if !exists {
-		return nil, fmt.Errorf("key %q: not found", keyRef)
-	}
-	en := enabled(vs)
-	if len(en) != 1 {
-		return nil, fmt.Errorf("key %q: want exactly one enabled version, have %d", keyRef, len(en))
-	}
-	resp, err := k.client.AsymmetricSign(ctx, &kmspb.AsymmetricSignRequest{
-		Name:         en[0].Name,
-		Digest:       &kmspb.Digest{Digest: &kmspb.Digest_Sha256{Sha256: digest[:]}},
-		DigestCrc32C: wrapperspb.Int64(int64(crc32.Checksum(digest[:], crcTable))),
-	})
-	if err != nil {
-		return nil, gcpx.Wrap("kms sign", err)
-	}
-	if !resp.VerifiedDigestCrc32C {
-		return nil, errors.New("kms sign: digest was corrupted in transit")
-	}
-	if resp.SignatureCrc32C == nil || resp.SignatureCrc32C.Value != int64(crc32.Checksum(resp.Signature, crcTable)) {
-		return nil, errors.New("kms sign: signature was corrupted in transit")
-	}
-	return resp.Signature, nil
 }
 
 // Import wraps pkcs8DER for a fresh import job and imports it as the first version of an
@@ -201,6 +250,7 @@ func (k *Custody) Import(ctx context.Context, keyRef string, pkcs8DER []byte) er
 		return fmt.Errorf("key %q: already enabled", keyRef)
 	}
 
+	k.forget(keyRef)
 	ctx, cancel := context.WithTimeout(ctx, k.importTimeout)
 	defer cancel()
 

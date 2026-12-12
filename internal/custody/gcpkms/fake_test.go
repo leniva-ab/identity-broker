@@ -52,6 +52,7 @@ type fakeKMS struct {
 	pendingGets int
 	failImport  bool
 	signErr     error
+	listCalls   int
 }
 
 func newFakeKMS(t *testing.T) (*fakeKMS, *kms.KeyManagementClient) {
@@ -93,6 +94,7 @@ func (f *fakeKMS) GetCryptoKey(_ context.Context, r *kmspb.GetCryptoKeyRequest) 
 func (f *fakeKMS) ListCryptoKeyVersions(_ context.Context, r *kmspb.ListCryptoKeyVersionsRequest) (*kmspb.ListCryptoKeyVersionsResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listCalls++
 	vs, ok := f.keys[r.Parent]
 	if !ok {
 		return nil, status.Error(codes.NotFound, "no such key")

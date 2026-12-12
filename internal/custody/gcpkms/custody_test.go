@@ -167,3 +167,66 @@ func TestKeyRefValidation_FakeServer(t *testing.T) {
 		}
 	}
 }
+
+// TestSignCachesResolvedVersion_FakeServer: a second sign inside the TTL does not list
+// versions; after the TTL it does. Real API only in Phase 3.
+func TestSignCachesResolvedVersion_FakeServer(t *testing.T) {
+	f, c := newFakeKMS(t)
+	f.createKey("k")
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	name := testKeyRing + "/cryptoKeys/k"
+	f.keys[name] = []*fakeVersion{{name: name + "/cryptoKeyVersions/1", state: kmspb.CryptoKeyVersion_ENABLED, key: key}}
+	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	kc := NewWithClient(c, testKeyRing, WithClock(func() time.Time { return now }))
+	sign := func() {
+		t.Helper()
+		if _, err := kc.SignPKCS1v15SHA256(context.Background(), "k", sha256.Sum256([]byte("x"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign()
+	sign()
+	if f.listCalls != 1 {
+		t.Fatalf("listCalls=%d inside the TTL, want 1", f.listCalls)
+	}
+	now = now.Add(versionTTL + time.Second)
+	sign()
+	if f.listCalls != 2 {
+		t.Fatalf("listCalls=%d after the TTL, want 2", f.listCalls)
+	}
+}
+
+// TestSignErrorInvalidatesCache_FakeServer: after a rotation the failed sign drops the cache
+// and re-resolves once; real API only in Phase 3.
+func TestSignErrorInvalidatesCache_FakeServer(t *testing.T) {
+	f, c := newFakeKMS(t)
+	f.createKey("k")
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	name := testKeyRing + "/cryptoKeys/k"
+	v1 := &fakeVersion{name: name + "/cryptoKeyVersions/1", state: kmspb.CryptoKeyVersion_ENABLED, key: key}
+	f.keys[name] = []*fakeVersion{v1}
+	kc := NewWithClient(c, testKeyRing)
+	d := sha256.Sum256([]byte("x"))
+	if _, err := kc.SignPKCS1v15SHA256(context.Background(), "k", d); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	v1.state = kmspb.CryptoKeyVersion_DISABLED
+	f.keys[name] = append(f.keys[name], &fakeVersion{name: name + "/cryptoKeyVersions/2", state: kmspb.CryptoKeyVersion_ENABLED, key: key})
+	f.mu.Unlock()
+	if _, err := kc.SignPKCS1v15SHA256(context.Background(), "k", d); err != nil {
+		t.Fatalf("sign after rotation: %v", err)
+	}
+	if f.listCalls != 2 {
+		t.Fatalf("listCalls=%d, want 2 (one re-resolve)", f.listCalls)
+	}
+	// Nothing enabled any more: the single retry must not loop.
+	f.mu.Lock()
+	for _, v := range f.keys[name] {
+		v.state = kmspb.CryptoKeyVersion_DISABLED
+	}
+	f.mu.Unlock()
+	if _, err := kc.SignPKCS1v15SHA256(context.Background(), "k", d); err == nil {
+		t.Fatal("no enabled version must fail")
+	}
+}
