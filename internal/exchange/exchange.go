@@ -1,0 +1,370 @@
+// Package exchange turns a CI job's OIDC token into a scoped installation token (SPEC §4.1).
+package exchange
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/leniva-ab/identity-broker/internal/config"
+	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/policy"
+)
+
+const cacheTTL = 15 * time.Minute
+
+// Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
+type Deps struct {
+	Verifier core.IdentityVerifier
+	Bundles  map[int64]*policy.Bundle
+	Config   *config.Config
+	Custody  core.KeyCustody
+	Store    core.StateStore
+	Audit    core.AuditLog
+	SCM      core.SCM
+	Now      func() time.Time
+	NewID    func() string
+}
+
+type cacheKey struct {
+	owner int64
+	role  string
+}
+
+type cacheEntry struct {
+	installationID int64
+	repos          []core.Repo
+	expires        time.Time
+}
+
+// Service performs token exchanges.
+type Service struct {
+	d     Deps
+	mu    sync.Mutex
+	cache map[cacheKey]cacheEntry
+}
+
+// New returns a Service.
+func New(d Deps) *Service {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.NewID == nil {
+		d.NewID = randomID
+	}
+	return &Service{d: d, cache: map[cacheKey]cacheEntry{}}
+}
+
+func randomID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+var permLevel = map[string]int{"read": 1, "write": 2, "admin": 3}
+
+// Exchange verifies rawOIDC and mints a token for req, denying on the first failed step.
+func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRequest) (core.TokenResult, *core.BrokerError) {
+	var claims core.Claims
+	var owner int64
+	var cl map[string]any
+	deny := func(be *core.BrokerError) (core.TokenResult, *core.BrokerError) {
+		s.auditDeny(ctx, be, req.Role, owner, cl)
+		return core.TokenResult{}, be
+	}
+
+	claims, err := s.d.Verifier.Verify(ctx, rawOIDC)
+	if err != nil {
+		var be *core.BrokerError
+		if errors.As(err, &be) {
+			c := *be
+			return deny(&c)
+		}
+		return deny(core.Deny(401, core.ReasonOIDCInvalid).WithErr(err))
+	}
+	owner, cl = claims.RepositoryOwnerID, claimSubset(claims)
+
+	bundle := s.d.Bundles[claims.RepositoryOwnerID]
+	if s.d.Config == nil || bundle == nil {
+		return deny(core.Deny(403, core.ReasonOwnerNotTrusted))
+	}
+	if _, ok := s.d.Config.Owner(claims.RepositoryOwnerID); !ok {
+		return deny(core.Deny(403, core.ReasonOwnerNotTrusted))
+	}
+	if s.d.Config.RoleDisabled(req.Role) {
+		return deny(core.Deny(400, core.ReasonRoleDisabled))
+	}
+
+	fresh, err := s.d.Store.Reserve(ctx, "jti", req.Role+"/"+claims.JTI, claims.ExpiresAt)
+	if err != nil {
+		return deny(unavailable(err, core.ReasonStoreUnavailable))
+	}
+	if !fresh {
+		return deny(core.Deny(401, core.ReasonOIDCReplay))
+	}
+
+	now := s.d.Now()
+	rule, be := bundle.Evaluate(claims, req, now)
+	if be != nil {
+		return deny(be)
+	}
+
+	reg, found, err := s.d.Store.GetRegistration(ctx, claims.RepositoryOwnerID, req.Role)
+	if err != nil {
+		return deny(unavailable(err, core.ReasonStoreUnavailable))
+	}
+	if !found || reg.Status != "registered" {
+		be := core.Deny(403, core.ReasonNoMatchingRule)
+		be.Matcher = "registration"
+		return deny(be)
+	}
+
+	var appJWT string
+	jwt := func() (string, *core.BrokerError) {
+		if appJWT != "" {
+			return appJWT, nil
+		}
+		j, err := core.BuildAppJWT(ctx, s.d.Custody, reg.KeyRef, reg.AppID, now)
+		if err != nil {
+			return "", unavailable(err, core.ReasonKMSUnavailable)
+		}
+		appJWT = j
+		return j, nil
+	}
+
+	entry, be := s.installation(ctx, claims.RepositoryOwnerID, req.Role, now, jwt)
+	if be != nil {
+		return deny(be)
+	}
+	perms, be := resolvePermissions(req, rule, bundle)
+	if be != nil {
+		return deny(be)
+	}
+	repos, be := s.resolveRepos(ctx, rule, claims, req, entry, jwt)
+	if be != nil {
+		return deny(be)
+	}
+
+	ids := make([]int64, len(repos))
+	names := make([]string, len(repos))
+	for i, r := range repos {
+		ids[i], names[i] = r.ID, r.Name
+	}
+	slices.Sort(ids)
+	slices.Sort(names)
+
+	j, be := jwt()
+	if be != nil {
+		return deny(be)
+	}
+	tok, err := s.d.SCM.MintToken(ctx, j, entry.installationID, ids, perms)
+	if err != nil {
+		return deny(unavailable(err, core.ReasonSCMUnavailable))
+	}
+
+	sum := sha256.Sum256([]byte(tok.Value))
+	rec := core.AuditRecord{
+		ID: s.d.NewID(), Time: now, Kind: "token", Decision: "allow", Role: req.Role,
+		OwnerID: claims.RepositoryOwnerID, Claims: cl, RepositoryIDs: ids, Permissions: perms,
+		BundleSHA: "sha256:" + bundle.SHA256, TokenSHA256: hex.EncodeToString(sum[:]),
+	}
+	if err := s.d.Audit.Write(ctx, rec); err != nil {
+		// The caller may already be gone; the token must still die.
+		_ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), tok.Value)
+		return core.TokenResult{}, core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
+	}
+	return core.TokenResult{
+		Token: tok.Value, ExpiresAt: tok.ExpiresAt, Repositories: names, Permissions: perms,
+		PolicyBundle: rec.BundleSHA, AuditID: rec.ID,
+	}, nil
+}
+
+func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) {
+	_ = s.d.Audit.Write(ctx, core.AuditRecord{
+		ID: s.d.NewID(), Time: s.d.Now(), Kind: "deny", Decision: "deny", Reason: string(be.Reason),
+		Matcher: be.Matcher, Role: role, OwnerID: owner, Claims: cl,
+	})
+}
+
+// unavailable passes an adapter's own BrokerError through and fails every other error closed.
+func unavailable(err error, r core.Reason) *core.BrokerError {
+	var be *core.BrokerError
+	if errors.As(err, &be) {
+		c := *be
+		return &c
+	}
+	return core.Deny(503, r).WithErr(err)
+}
+
+func (s *Service) installation(ctx context.Context, owner int64, role string, now time.Time,
+	jwt func() (string, *core.BrokerError)) (cacheEntry, *core.BrokerError) {
+	k := cacheKey{owner, role}
+	s.mu.Lock()
+	e, ok := s.cache[k]
+	s.mu.Unlock()
+	if ok && now.Before(e.expires) {
+		return e, nil
+	}
+	j, be := jwt()
+	if be != nil {
+		return cacheEntry{}, be
+	}
+	id, err := s.d.SCM.FindInstallation(ctx, j, owner)
+	if err != nil {
+		return cacheEntry{}, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	repos, err := s.d.SCM.InstallationRepos(ctx, j, id)
+	if err != nil {
+		return cacheEntry{}, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	e = cacheEntry{installationID: id, repos: repos, expires: now.Add(cacheTTL)}
+	s.mu.Lock()
+	s.cache[k] = e
+	s.mu.Unlock()
+	return e, nil
+}
+
+// resolvePermissions defaults to the rule's permissions and holds the result to the role's manifest.
+func resolvePermissions(req core.TokenRequest, rule *policy.Rule, b *policy.Bundle) (core.Permissions, *core.BrokerError) {
+	src := rule.Permissions
+	if len(req.Permissions) > 0 {
+		src = req.Permissions
+	}
+	manifest, ok := b.Manifests[req.Role]
+	if !ok || len(src) == 0 {
+		return nil, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	out := make(core.Permissions, len(src))
+	for name, lvl := range src {
+		have, known := manifest.DefaultPermissions[name]
+		if permLevel[lvl] == 0 || !known || permLevel[lvl] > permLevel[have] {
+			return nil, core.Deny(403, core.ReasonScopeExceedsPolicy)
+		}
+		out[name] = lvl
+	}
+	return out, nil
+}
+
+func (s *Service) resolveRepos(ctx context.Context, rule *policy.Rule, c core.Claims, req core.TokenRequest,
+	e cacheEntry, jwt func() (string, *core.BrokerError)) ([]core.Repo, *core.BrokerError) {
+	exceeds := core.Deny(403, core.ReasonScopeExceedsPolicy)
+	byID := map[int64]core.Repo{}
+	byName := map[string]core.Repo{}
+	for _, r := range e.repos {
+		byID[r.ID] = r
+		byName[strings.ToLower(r.Name)] = r
+	}
+
+	var requested []core.Repo
+	seen := map[int64]bool{}
+	for _, n := range req.Repositories {
+		r, ok := byName[strings.ToLower(n)]
+		if !ok {
+			return nil, exceeds
+		}
+		if !seen[r.ID] {
+			seen[r.ID] = true
+			requested = append(requested, r)
+		}
+	}
+
+	var out []core.Repo
+	switch rule.Targets.Kind {
+	case "same-repository":
+		for _, r := range requested {
+			if r.ID != c.RepositoryID {
+				return nil, exceeds
+			}
+		}
+		out = requested
+		if len(out) == 0 {
+			out = []core.Repo{byID[c.RepositoryID]}
+		}
+	case "listed":
+		listed := map[int64]bool{}
+		for _, r := range rule.Targets.Repositories {
+			listed[r.ID] = true
+		}
+		for _, r := range requested {
+			if !listed[r.ID] {
+				return nil, exceeds
+			}
+		}
+		out = requested
+		if len(out) == 0 {
+			for _, r := range rule.Targets.Repositories {
+				if repo, ok := byID[r.ID]; ok {
+					out = append(out, repo)
+				}
+			}
+		}
+	case "owner-repositories":
+		out = requested
+		if len(out) == 0 {
+			out = []core.Repo{byID[c.RepositoryID]}
+		}
+	case "empty-repository":
+		if len(req.Repositories) != 1 || len(requested) != 1 {
+			return nil, exceeds
+		}
+		out = requested
+		empty, be := s.repoEmpty(ctx, e.installationID, out[0], jwt)
+		if be != nil {
+			return nil, be
+		}
+		if !empty {
+			return nil, exceeds
+		}
+	default:
+		return nil, exceeds
+	}
+
+	if len(out) == 0 {
+		return nil, exceeds
+	}
+	for _, r := range out {
+		// A zero Repo is a caller repository missing from the installation.
+		if r.ID == 0 || r.OwnerID != c.RepositoryOwnerID {
+			return nil, exceeds
+		}
+		if _, ok := byID[r.ID]; !ok {
+			return nil, exceeds
+		}
+	}
+	return out, nil
+}
+
+// repoEmpty checks emptiness with a short-lived read token that is revoked straight away.
+func (s *Service) repoEmpty(ctx context.Context, installationID int64, r core.Repo,
+	jwt func() (string, *core.BrokerError)) (bool, *core.BrokerError) {
+	j, be := jwt()
+	if be != nil {
+		return false, be
+	}
+	probe, err := s.d.SCM.MintToken(ctx, j, installationID, []int64{r.ID}, core.Permissions{"contents": "read"})
+	if err != nil {
+		return false, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	defer func() { _ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), probe.Value) }()
+	empty, err := s.d.SCM.RepoEmpty(ctx, probe.Value, r.FullName)
+	if err != nil {
+		return false, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	return empty, nil
+}
+
+func claimSubset(c core.Claims) map[string]any {
+	return map[string]any{
+		"repository": c.Repository, "repository_id": c.RepositoryID, "repository_owner_id": c.RepositoryOwnerID,
+		"ref": c.Ref, "sha": c.SHA, "run_id": c.RunID, "run_attempt": c.RunAttempt,
+		"actor": c.Actor, "actor_id": c.ActorID, "job_workflow_ref": c.JobWorkflowRef,
+		"job_workflow_sha": c.JobWorkflowSHA, "event_name": c.EventName, "environment": c.Environment,
+		"runner_environment": c.RunnerEnvironment, "jti": c.JTI,
+	}
+}
