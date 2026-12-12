@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test action-test e2e-inprocess e2e flows
+.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -27,3 +27,13 @@ e2e:
 
 flows:
 	go run ./cmd/ibroker flows lint docs/flows
+
+COMPOSE ?= docker-compose
+FIRESTORE_PORT ?= 8080
+
+# Starts the Firestore emulator and waits for its healthcheck (compose polls it), runs the
+# emulator-tagged tests, and always tears the emulator down. Needs a running container engine.
+test-emulators-gcp:
+	$(COMPOSE) up -d --wait --wait-timeout 180 firestore
+	@status=0; FIRESTORE_EMULATOR_HOST=127.0.0.1:$(FIRESTORE_PORT) go test -tags emulator -count=1 ./internal/store/firestore/... || status=$$?; \
+	$(COMPOSE) down; exit $$status
