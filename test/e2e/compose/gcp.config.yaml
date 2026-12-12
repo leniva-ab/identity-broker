@@ -1,0 +1,26 @@
+# Broker config of the `cloud: gcp` compose variant. State is on the Firestore emulator. There is
+# no emulator for Cloud KMS, Secret Manager or Cloud Logging, so IBROKER_TEST_ONLY_GCP_FAKES=1
+# (set in gcp.yaml next to this file) swaps custody and secrets for Firestore-backed fakes and
+# audit for the in-memory log; the broker refuses that switch without IBROKER_ALLOW_EMULATOR=1.
+# @SHA@ is replaced with the bundle hash by test/e2e/compose/run.sh.
+cloud: gcp
+mode: exchange
+audience: https://broker.e2e.test
+public_url: https://onboarding.e2e.test
+github_api: https://fakes:8442
+github_web: https://fakes:8442
+oidc_issuer: https://fakes:8441
+jwks_url: https://fakes:8441/.well-known/jwks
+deps_author_user_ids: [49699333]
+gcp:
+  project: ibroker-e2e
+owners:
+  - owner_id: 9000001
+    login: leniva-ab
+    kind: organization
+    policy_repository_id: 1000001
+    bundle_path: /etc/ibroker/bundle.tar.gz
+    bundle_sha256: "@SHA@"
+    onboarding:
+      workflow_ref: leniva-ab/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main
+      environment: onboarding

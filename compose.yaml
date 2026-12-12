@@ -27,3 +27,60 @@ services:
       interval: 2s
       timeout: 3s
       retries: 60
+
+  # The services below are the compose end-to-end suite (make e2e). The variant files in
+  # test/e2e/compose add the cloud wiring, published ports and dependencies.
+
+  # Fake GitHub Actions OIDC issuer and fake GitHub over TLS, plus a plain-HTTP control API for the
+  # test. The control port is published on loopback only and has no authentication: test use only.
+  fakes:
+    image: ibroker/fakes:e2e
+    build:
+      context: .
+      target: fakes
+    command:
+      - serve
+      - -oidc-url=https://fakes:8441
+      - -github-url=https://fakes:8442
+      - -tls-cert=/certs/tls.pem
+      - -tls-key=/certs/tls.key
+    volumes:
+      - ./bin/e2e/certs:/certs:ro
+    ports:
+      - "127.0.0.1:${E2E_CONTROL_PORT:-19090}:8443"
+    healthcheck:
+      test: ["CMD", "/fakes", "healthcheck", "http://127.0.0.1:8443/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The broker image in both modes. There is no shell in the image, so no container healthcheck:
+  # the test polls GET /healthz instead. Broker containers get no AWS config or credentials
+  # files and no AWS_ENDPOINT_URL*; the emulator is selected only by aws.endpoint in the config.
+  exchange: &broker
+    image: ibroker/ibroker:e2e
+    build:
+      context: .
+      args:
+        VERSION: e2e
+    restart: "no"
+    environment: &broker-env
+      IBROKER_CONFIG: /etc/ibroker/config.yaml
+      IBROKER_MODE: exchange
+      IBROKER_ALLOW_EMULATOR: "1"
+      SSL_CERT_FILE: /certs/ca.pem
+      PORT: "8080"
+    volumes:
+      - ./bin/e2e/${E2E_VARIANT:-aws}/config.yaml:/etc/ibroker/config.yaml:ro
+      - ./bin/e2e/bundle.tar.gz:/etc/ibroker/bundle.tar.gz:ro
+      - ./bin/e2e/certs/ca.pem:/certs/ca.pem:ro
+    depends_on:
+      fakes:
+        condition: service_healthy
+
+  onboarding:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      IBROKER_MODE: onboarding
+      PORT: "8081"

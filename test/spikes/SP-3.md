@@ -5,7 +5,8 @@ Date: 2026-12-12. Test: `TestSP3KMSImportSign` in `internal/custody/awskms/sp3_e
 
 ## Verdict
 
-PASS (KMS import/sign). Lambda behind API Gateway: OPEN (to be attempted in Task 23 compose e2e).
+PASS (KMS import/sign). Lambda behind API Gateway: NOT SUPPORTED by aws-emulator 1.0.1213 (see
+"Lambda behind API Gateway" below); stays OPEN for real AWS (SP-2).
 
 The emulator creates an `EXTERNAL` RSA_2048 key, hands out import parameters, imports an
 externally generated RSA 2048 key (`RSA_AES_KEY_WRAP_SHA_256`), and signs a digest with
@@ -58,3 +59,25 @@ CloudWatch Logs has its own tests (the record JSON round trips through `GetLogEv
   IAM-style per-key permissions (emulator is not a security boundary). Those need real AWS (SP-2).
 - Throttling and 5xx mapping to `core.ErrUnavailable` is tested against in-process stub servers,
   because the emulator cannot be told to fail.
+
+## Lambda behind API Gateway (checked in Task 23)
+
+NOT SUPPORTED by aws-emulator 1.0.1213 (release 2026.12.12, commit b3144341a8ad) — stays OPEN for real AWS (SP-2).
+
+Probe on 2026-12-12 against the running emulator (SigV4 requests, auth off), one call per service
+name:
+
+| Service (SigV4 scope) | Request | Answer |
+|---|---|---|
+| `lambda` | `GET /2015-03-31/functions` | 404 `UnknownService`: no emulated service is registered for 'lambda' |
+| `apigateway` | `GET /v2/apis` and `GET /restapis` | 404 `UnknownService`: no emulated service is registered for 'apigateway' |
+| `apigatewayv2`, `execute-api`, `lambda-runtime` | POST | 404 `UnknownService` |
+
+The same probe reaches `kms`, `logs`, `sts` and `iam` (they answer with service errors for the
+empty request), so the emulator routes by scope and only these services are missing. `--help` lists
+no service flags and the `__admin` routes only offer `/health`. A Lambda deployment of the broker
+(`provided.al2023`, arm64 zip of the same binary, `AWS_LAMBDA_RUNTIME_API` path in `ibroker serve`)
+behind an HTTP API therefore cannot be exercised locally. What is covered instead: the Lambda
+runtime loop and the API Gateway HTTP API v2 event translation have in-process tests
+(`internal/server/lambda_test.go`), and the compose suite runs the same binary as a container.
+The deployed Lambda + API Gateway path stays unverified until SP-2 runs on a real AWS account.

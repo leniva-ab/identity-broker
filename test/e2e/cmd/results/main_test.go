@@ -47,3 +47,25 @@ func TestMissing(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeSuite(t *testing.T) {
+	in := `{"Action":"pass","Test":"TestComposeAWS/healthz"}
+{"Action":"fail","Test":"TestComposeGCP/webhook"}
+{"Action":"pass","Test":"TestComposeAWS"}
+{"Action":"pass","Test":"TestInProcess/A-01"}
+`
+	su := composeSuite([]string{"aws", "gcp"})
+	got, err := collectWith(strings.NewReader(in), "abc", su)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].TestID != "identity-broker/compose-aws/healthz" || got[1].TestID != "identity-broker/compose-gcp/webhook" || got[1].Result != "fail" {
+		t.Fatalf("%+v", got)
+	}
+	if n := len(su.expected); n != 2*len(composeSteps) {
+		t.Fatalf("%d expected ids", n)
+	}
+	if m := missingFrom(got, su.expected); len(m) != 2*len(composeSteps)-2 {
+		t.Fatalf("missing %v", m)
+	}
+}

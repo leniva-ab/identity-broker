@@ -1,0 +1,29 @@
+# Overlay of the `cloud: aws` variant: docker compose -f compose.yaml -f test/e2e/compose/aws.yaml
+# The brokers join the emulator's network namespace (its certificate only names localhost and
+# 127.0.0.1), so their ports are published on the aws service. AWS credentials are random
+# dummies generated per run by run.sh; the SDK clients ignore them for the emulator anyway.
+services:
+  aws:
+    ports:
+      - "127.0.0.1:${E2E_EXCHANGE_PORT:-18080}:8080"
+      - "127.0.0.1:${E2E_ONBOARDING_PORT:-18081}:8081"
+  exchange: &aws-broker
+    network_mode: service:aws
+    depends_on:
+      aws:
+        condition: service_healthy
+      fakes:
+        condition: service_healthy
+    environment: &aws-env
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${E2E_AWS_KEY_ID:?run through make e2e}
+      AWS_SECRET_ACCESS_KEY: ${E2E_AWS_SECRET:?run through make e2e}
+      AWS_CA_BUNDLE: /certs/aws-ca.pem
+    volumes:
+      - ./bin/e2e/aws/aws-ca.pem:/certs/aws-ca.pem:ro
+  onboarding:
+    <<: *aws-broker
+    environment:
+      <<: *aws-env
+      IBROKER_MODE: onboarding
+      PORT: "8081"

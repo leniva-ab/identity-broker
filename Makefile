@@ -11,6 +11,8 @@ build:
 lint:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
+	go vet -tags e2e ./test/e2e/...
+	go vet -tags emulator ./...
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 test: action-test
@@ -22,8 +24,12 @@ action-test:
 e2e-inprocess:
 	go test ./test/e2e/... -run . -count=1 -json | go run ./test/e2e/cmd/results -o bin/contract-results.json
 
+# Compose end-to-end suite: builds the image, starts the stack per cloud variant, runs the tests
+# from the host and always tears the stack down. E2E_VARIANTS picks the variants (aws, gcp).
+E2E_VARIANTS ?= aws gcp
+
 e2e:
-	@echo "not yet implemented"; exit 1
+	COMPOSE="$(COMPOSE)" test/e2e/compose/run.sh $(E2E_VARIANTS)
 
 flows:
 	go run ./cmd/ibroker flows lint docs/flows
@@ -34,9 +40,9 @@ FIRESTORE_PORT ?= 8080
 # Starts the Firestore emulator and waits for its healthcheck (compose polls it), runs the
 # emulator-tagged tests, and always tears the emulator down. Needs a running container engine.
 test-emulators-gcp:
-	$(COMPOSE) up -d --wait --wait-timeout 180 firestore
-	@status=0; FIRESTORE_EMULATOR_HOST=127.0.0.1:$(FIRESTORE_PORT) go test -tags emulator -count=1 ./internal/store/firestore/... || status=$$?; \
-	$(COMPOSE) down; exit $$status
+	@status=0; $(COMPOSE) up -d --wait --wait-timeout 180 firestore || status=$$?; \
+	if [ $$status -eq 0 ]; then FIRESTORE_EMULATOR_HOST=127.0.0.1:$(FIRESTORE_PORT) go test -tags emulator -count=1 ./internal/store/firestore/... ./internal/gcpfake/... || status=$$?; fi; \
+	$(COMPOSE) down -v; exit $$status
 
 AWS_EMULATOR_PORT ?= 9297
 
@@ -44,11 +50,10 @@ AWS_EMULATOR_PORT ?= 9297
 # credentials, no shared AWS config and the emulator's CA; it always tears the emulator down.
 # The SDK clients also get an explicit emulator endpoint, so nothing here can reach real AWS.
 test-emulators-aws:
-	$(COMPOSE) up -d --build --wait --wait-timeout 300 aws
-	@status=0; { mkdir -p bin && \
+	@status=0; { $(COMPOSE) up -d --build --wait --wait-timeout 300 aws && mkdir -p bin && \
 	$(COMPOSE) cp aws:/home/emulator/.aws/emulator/$(AWS_EMULATOR_PORT)/ca.pem bin/aws-emulator-ca.pem && \
 	env -u AWS_PROFILE -u AWS_SESSION_TOKEN $$(env | cut -d= -f1 | grep '^AWS_ENDPOINT_URL' | sed 's/^/-u /') AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
 	  AWS_ACCESS_KEY_ID="$$(openssl rand -hex 10)" AWS_SECRET_ACCESS_KEY="$$(openssl rand -hex 20)" \
 	  AWS_CA_BUNDLE="$(CURDIR)/bin/aws-emulator-ca.pem" IBROKER_TEST_AWS_ENDPOINT=https://127.0.0.1:$(AWS_EMULATOR_PORT) \
 	  go test -race -tags emulator -count=1 ./internal/store/dynamodb/... ./internal/custody/awskms/... ./internal/secrets/awssm/... ./internal/audit/aws/...; } || status=$$?; \
-	$(COMPOSE) down; exit $$status
+	$(COMPOSE) down -v; exit $$status

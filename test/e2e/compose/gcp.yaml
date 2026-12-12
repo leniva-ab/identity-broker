@@ -1,0 +1,22 @@
+# Overlay of the `cloud: gcp` variant: docker compose -f compose.yaml -f test/e2e/compose/gcp.yaml
+services:
+  exchange: &gcp-broker
+    ports:
+      - "127.0.0.1:${E2E_EXCHANGE_PORT:-18080}:8080"
+    depends_on:
+      firestore:
+        condition: service_healthy
+      fakes:
+        condition: service_healthy
+    environment: &gcp-env
+      FIRESTORE_EMULATOR_HOST: firestore:8080
+      # Test-only fakes for Cloud KMS and Secret Manager: see gcp.config.yaml.
+      IBROKER_TEST_ONLY_GCP_FAKES: "1"
+  onboarding:
+    <<: *gcp-broker
+    ports:
+      - "127.0.0.1:${E2E_ONBOARDING_PORT:-18081}:8081"
+    environment:
+      <<: *gcp-env
+      IBROKER_MODE: onboarding
+      PORT: "8081"

@@ -19,7 +19,38 @@ import (
 
 const repoName = "identity-broker"
 
+// suite says which tests of a `go test -json` stream are contract tests, how they are named in
+// the results file and which ones must be present.
+type suite struct {
+	re       *regexp.Regexp
+	id       func(m []string) string
+	expected []string
+}
+
 var idRe = regexp.MustCompile(`^TestInProcess/(A-\d\d|flow-[a-z0-9-]+)$`)
+
+func inProcessSuite() suite {
+	return suite{re: idRe, id: func(m []string) string { return repoName + "/" + m[1] }, expected: expected()}
+}
+
+// composeSteps are the subtests of TestComposeAWS and TestComposeGCP.
+var composeSteps = []string{"healthz", "provision", "seed", "onboard", "token-allow", "token-deny", "webhook"}
+
+func composeSuite(variants []string) suite {
+	var ids []string
+	for _, v := range variants {
+		for _, s := range composeSteps {
+			ids = append(ids, fmt.Sprintf("%s/compose-%s/%s", repoName, v, s))
+		}
+	}
+	return suite{
+		re: regexp.MustCompile(`^TestCompose(AWS|GCP)/([a-z-]+)$`),
+		id: func(m []string) string {
+			return fmt.Sprintf("%s/compose-%s/%s", repoName, strings.ToLower(m[1]), m[2])
+		},
+		expected: ids,
+	}
+}
 
 type result struct {
 	TestID string `json:"test_id"`
@@ -36,6 +67,10 @@ type event struct {
 
 // collect reads test2json events and returns one result per contract test, in first-seen order.
 func collect(r io.Reader, commit string) ([]result, error) {
+	return collectWith(r, commit, inProcessSuite())
+}
+
+func collectWith(r io.Reader, commit string, su suite) ([]result, error) {
 	var out []result
 	idx := map[string]int{}
 	sc := bufio.NewScanner(r)
@@ -49,7 +84,7 @@ func collect(r io.Reader, commit string) ([]result, error) {
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return nil, fmt.Errorf("bad test event: %w", err)
 		}
-		m := idRe.FindStringSubmatch(ev.Test)
+		m := su.re.FindStringSubmatch(ev.Test)
 		if m == nil || (ev.Action != "pass" && ev.Action != "fail" && ev.Action != "skip") {
 			continue
 		}
@@ -57,7 +92,7 @@ func collect(r io.Reader, commit string) ([]result, error) {
 		if res == "skip" {
 			res = "fail"
 		}
-		id := repoName + "/" + m[1]
+		id := su.id(m)
 		if i, ok := idx[id]; ok {
 			out[i].Result = res
 			continue
@@ -70,13 +105,24 @@ func collect(r io.Reader, commit string) ([]result, error) {
 
 func main() {
 	outPath := flag.String("o", "bin/contract-results.json", "output file")
+	mode := flag.String("mode", "inprocess", "inprocess or compose")
+	variants := flag.String("variants", "aws,gcp", "compose variants that must be present")
 	flag.Parse()
+	su := inProcessSuite()
+	switch *mode {
+	case "inprocess":
+	case "compose":
+		su = composeSuite(strings.Split(*variants, ","))
+	default:
+		fmt.Fprintln(os.Stderr, "unknown -mode", *mode)
+		os.Exit(2)
+	}
 	commit, err := exec.Command("git", "rev-parse", "HEAD").Output()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "git rev-parse HEAD:", err)
 		os.Exit(1)
 	}
-	res, err := collect(os.Stdin, strings.TrimSpace(string(commit)))
+	res, err := collectWith(os.Stdin, strings.TrimSpace(string(commit)), su)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -100,7 +146,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "FAIL", r.TestID)
 		}
 	}
-	if m := missing(res); len(m) > 0 {
+	if m := missingFrom(res, su.expected); len(m) > 0 {
 		fmt.Fprintln(os.Stderr, "missing contract tests:", strings.Join(m, " "))
 		os.Exit(1)
 	}
@@ -132,13 +178,15 @@ func expected() []string {
 	return ids
 }
 
-func missing(res []result) []string {
+func missing(res []result) []string { return missingFrom(res, expected()) }
+
+func missingFrom(res []result, want []string) []string {
 	seen := map[string]bool{}
 	for _, r := range res {
 		seen[r.TestID] = true
 	}
 	var out []string
-	for _, id := range expected() {
+	for _, id := range want {
 		if !seen[id] {
 			out = append(out, id)
 		}
