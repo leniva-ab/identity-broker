@@ -1,0 +1,84 @@
+// Package core holds the shared domain types and ports of the broker.
+package core
+
+import "time"
+
+// Claims are the verified GitHub Actions OIDC claims.
+type Claims struct {
+	Issuer, Audience, JTI, Repository, Ref, JobWorkflowRef, JobWorkflowSHA, WorkflowRef,
+	EventName, Environment, RunnerEnvironment, SHA, RunID, RunAttempt, Actor string
+	RepositoryOwnerID, RepositoryID, ActorID int64
+	RefProtected                             bool
+	IssuedAt, NotBefore, ExpiresAt           time.Time
+}
+
+// Permissions maps a permission name to its level, e.g. "contents" -> "write".
+type Permissions map[string]string
+
+type TokenRequest struct {
+	Role         string
+	Repositories []string
+	Permissions  Permissions
+}
+
+type Repo struct {
+	ID, OwnerID int64
+	Name        string
+	FullName    string
+}
+
+type Token struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+type TokenResult struct {
+	Token        string
+	ExpiresAt    time.Time
+	Repositories []string
+	Permissions  Permissions
+	PolicyBundle string
+	AuditID      string
+}
+
+type Registration struct {
+	OwnerID  int64
+	Role     string
+	AppID    int64
+	ClientID string
+	Slug     string
+	KeyRef   string
+	Status   string // "registered" | "IMPORT_FAILED"
+}
+
+type OnboardingState struct {
+	State      string
+	OwnerID    int64
+	OwnerLogin string
+	Role       string
+	Rotate     bool
+	ExpiresAt  time.Time
+}
+
+// KeyState is the custody state of a key; the zero value is KeyMissing so an
+// unknown state fails closed.
+type KeyState int
+
+const (
+	KeyMissing KeyState = iota
+	KeyEmpty
+	KeyEnabled
+)
+
+type AuditRecord struct {
+	ID                              string
+	Time                            time.Time
+	Kind                            string // "token" | "deny" | "onboarding" | "webhook" | "alert"
+	Decision, Reason, Matcher, Role string
+	OwnerID                         int64
+	Claims                          map[string]any
+	RepositoryIDs                   []int64
+	Permissions                     Permissions
+	BundleSHA, TokenSHA256          string
+	Detail                          map[string]any
+}
