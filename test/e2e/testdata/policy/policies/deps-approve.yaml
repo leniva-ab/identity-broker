@@ -1,0 +1,8 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: deps-approve
+rules:
+  - name: approve-dependency-prs
+    targets:
+      - { id: 3000001, name: service-a }
+    permissions: { pull_requests: write, contents: read }

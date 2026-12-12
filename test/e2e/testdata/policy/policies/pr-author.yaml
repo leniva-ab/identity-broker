@@ -1,0 +1,10 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: pr-author
+rules:
+  - name: open-prs-from-policy-repo
+    match:
+      job_workflow_ref: "leniva-ab/identity-broker-policy/.github/workflows/pr-author.yml@refs/heads/main"
+    targets:
+      - { id: 2000002, name: platform-app }
+    permissions: { contents: write, pull_requests: write, workflows: write }

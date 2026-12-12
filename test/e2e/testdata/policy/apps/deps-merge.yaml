@@ -1,0 +1,7 @@
+name: leniva-ab-deps-merge
+description: ibroker deps-merge role
+public: false
+default_permissions: { contents: write, pull_requests: write, metadata: read }
+default_events: []
+hook_attributes:
+  active: false

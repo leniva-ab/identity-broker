@@ -18,7 +18,7 @@ action-test:
 	node --test action/test/*.test.js
 
 e2e-inprocess:
-	@echo "not yet implemented"; exit 1
+	go test ./test/e2e/... -run . -count=1 -json | go run ./test/e2e/cmd/results -o bin/contract-results.json
 
 e2e:
 	@echo "not yet implemented"; exit 1

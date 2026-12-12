@@ -1,0 +1,9 @@
+- name: request within the rule is allowed
+  rule: merge-dependency-prs
+  request: { repositories: [platform-app], permissions: { contents: write, pull_requests: write } }
+  expect: allow
+- name: request above the rule ceiling is denied
+  rule: merge-dependency-prs
+  request: { repositories: [platform-app], permissions: { contents: write, administration: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

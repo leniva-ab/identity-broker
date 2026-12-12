@@ -1,0 +1,20 @@
+cloud: local
+mode: exchange
+audience: https://broker.e2e.test
+public_url: @PUBLIC@
+github_api: @GH@
+github_web: @GH@
+oidc_issuer: @ISS@
+jwks_url: @JWKS@
+deps_author_user_ids: [49699333]
+disabled_roles: @DISABLED@
+owners:
+  - owner_id: 9000001
+    login: leniva-ab
+    kind: organization
+    policy_repository_id: 1000001
+    bundle_path: @BUNDLE@
+    bundle_sha256: @SHA@
+    onboarding:
+      workflow_ref: leniva-ab/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main
+      environment: onboarding

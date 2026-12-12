@@ -1,0 +1,7 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: reader
+rules:
+  - name: read-owner-repositories
+    targets: owner-repositories
+    permissions: { contents: read, metadata: read }
