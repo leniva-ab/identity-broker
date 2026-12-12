@@ -28,6 +28,9 @@ var inBrokerRoles = map[string]bool{"deps-approve": true, "deps-merge": true, "d
 
 var webhookRoles = map[string]bool{"deps-approve": true, "deploy-gate": true, "org-admin": true}
 
+// WebhookRole reports whether the role's App receives GitHub webhooks.
+func WebhookRole(role string) bool { return webhookRoles[role] }
+
 // workflowRefRoles must pin job_workflow_ref in every rule.
 var workflowRefRoles = map[string]bool{"release": true, "pr-author": true, "org-admin": true, "governance": true, "reporter": true}
 

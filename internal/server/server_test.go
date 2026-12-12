@@ -49,6 +49,8 @@ func (f *fakeOnboard) Page(_ context.Context, state string) ([]byte, *core.Broke
 	return f.page, f.be
 }
 
+func (f *fakeOnboard) PageCSP() string { return "default-src 'none'; form-action https://gh.test" }
+
 func (f *fakeOnboard) Callback(_ context.Context, code, state string) *core.BrokerError {
 	f.gotCode, f.gotState = code, state
 	return f.be
@@ -266,7 +268,23 @@ func TestOnboarding(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || w.Body.String() != "<html>p</html>" || fo.gotState != "st-1" {
 		t.Fatalf("page %d %v %q", w.Code, w.Header(), w.Body)
 	}
+	for k, want := range map[string]string{
+		"Content-Security-Policy": "default-src 'none'; form-action https://gh.test",
+		"Referrer-Policy":         "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
+	} {
+		if got := w.Header().Get(k); got != want {
+			t.Errorf("page %s = %q, want %q", k, got, want)
+		}
+	}
 	w = do(h, "GET", "/v1/apps/callback?code=c1&state=s1", "", nil)
+	for k, want := range map[string]string{
+		"Content-Security-Policy": "default-src 'none'",
+		"Referrer-Policy":         "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
+	} {
+		if got := w.Header().Get(k); got != want {
+			t.Errorf("callback %s = %q, want %q", k, got, want)
+		}
+	}
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), "App registered.") || fo.gotCode != "c1" || fo.gotState != "s1" {
 		t.Fatalf("callback %d %q", w.Code, w.Body)
 	}

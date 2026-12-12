@@ -107,3 +107,13 @@ func (s *Store) ConsumeOnboardingState(_ context.Context, state string, now time
 	}
 	return st, true, nil
 }
+
+func (s *Store) PeekOnboardingState(_ context.Context, state string, now time.Time) (core.OnboardingState, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.states[state]
+	if !ok || st.ExpiresAt.Before(now) {
+		return core.OnboardingState{}, false, nil
+	}
+	return st, true, nil
+}

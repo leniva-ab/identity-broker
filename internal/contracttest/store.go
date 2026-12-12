@@ -254,6 +254,44 @@ func RunStateStore(t *testing.T, newStore func(t *testing.T) (core.StateStore, *
 		}
 	})
 
+	t.Run("peek does not consume", func(t *testing.T) {
+		s, clk := newStore(t)
+		now := baseTime(clk)
+		st := core.OnboardingState{State: "pk", OwnerID: 7, Role: "release", KeyRef: "7-release-next", ExpiresAt: now.Add(time.Hour)}
+		if err := s.PutOnboardingState(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			got, ok, err := s.PeekOnboardingState(ctx, "pk", now)
+			if err != nil || !ok || got.KeyRef != "7-release-next" || got.OwnerID != 7 {
+				t.Fatalf("peek %d: got=%+v ok=%v err=%v", i, got, ok, err)
+			}
+		}
+		if _, ok, err := s.ConsumeOnboardingState(ctx, "pk", now); err != nil || !ok {
+			t.Fatalf("consume after peek: ok=%v err=%v", ok, err)
+		}
+		if _, ok, _ := s.PeekOnboardingState(ctx, "pk", now); ok {
+			t.Fatal("peek after consume must miss")
+		}
+	})
+
+	t.Run("peek misses unknown and expired without removing", func(t *testing.T) {
+		s, clk := newStore(t)
+		now := baseTime(clk)
+		if _, ok, err := s.PeekOnboardingState(ctx, "nope", now); err != nil || ok {
+			t.Fatalf("unknown peek: ok=%v err=%v", ok, err)
+		}
+		if err := s.PutOnboardingState(ctx, core.OnboardingState{State: "ex", ExpiresAt: now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := s.PeekOnboardingState(ctx, "ex", now.Add(time.Hour)); ok {
+			t.Fatal("expired peek must miss")
+		}
+		if _, ok, _ := s.PeekOnboardingState(ctx, "ex", now); !ok {
+			t.Fatal("peek of an expired state must not remove it")
+		}
+	})
+
 	t.Run("concurrent consume one winner", func(t *testing.T) {
 		s, clk := newStore(t)
 		now := baseTime(clk)

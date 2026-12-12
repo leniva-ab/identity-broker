@@ -28,6 +28,9 @@ type StateStore interface {
 	// ConsumeOnboardingState atomically removes the state whether or not it has expired;
 	// it returns false if the state is missing or expired.
 	ConsumeOnboardingState(ctx context.Context, state string, now time.Time) (OnboardingState, bool, error)
+	// PeekOnboardingState reads a state without removing it; it returns false if the state
+	// is missing or expired.
+	PeekOnboardingState(ctx context.Context, state string, now time.Time) (OnboardingState, bool, error)
 }
 
 type AuditLog interface {

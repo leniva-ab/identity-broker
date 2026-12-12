@@ -57,7 +57,9 @@ type OnboardingState struct {
 	OwnerLogin string
 	Role       string
 	Rotate     bool
-	ExpiresAt  time.Time
+	// KeyRef is the custody slot the callback imports the App's private key into.
+	KeyRef    string
+	ExpiresAt time.Time
 }
 
 // KeyState is the custody state of a key; the zero value is KeyMissing so an

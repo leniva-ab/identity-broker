@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,5 +123,34 @@ func TestBuildHandlerLocalServesHealthz(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no graceful shutdown")
+	}
+}
+
+func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
+	bp, sha := buildBundle(t)
+	p := writeConfig(t, "local", bp, sha)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "mode: exchange\n", "mode: onboarding\npublic_url: http://127.0.0.1:1\n", 1)
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := buildHandler(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(`{"role":"release"}`)))
+		return w.Code
+	}
+	// Without a bearer token the wired onboarder answers 401; an unwired one would answer 503.
+	if got := do("POST", "/v1/apps/onboarding"); got != 401 {
+		t.Fatalf("onboarding start: %d", got)
+	}
+	if got := do("POST", "/v1/tokens"); got != 404 {
+		t.Fatalf("tokens route in onboarding mode: %d", got)
 	}
 }

@@ -17,8 +17,10 @@ import (
 	custodyfake "github.com/leniva-ab/identity-broker/internal/custody/fake"
 	"github.com/leniva-ab/identity-broker/internal/exchange"
 	idgithub "github.com/leniva-ab/identity-broker/internal/identity/github"
+	"github.com/leniva-ab/identity-broker/internal/onboarding"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 	scmgithub "github.com/leniva-ab/identity-broker/internal/scm/github"
+	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
 	"github.com/leniva-ab/identity-broker/internal/server"
 	storemem "github.com/leniva-ab/identity-broker/internal/store/memory"
 )
@@ -78,18 +80,30 @@ func buildHandler(cfgPath string) (http.Handler, error) {
 	if cfg.Cloud != "local" {
 		return nil, fmt.Errorf("cloud %q: cloud adapter not built yet", cfg.Cloud)
 	}
-	svc := exchange.New(exchange.Deps{
-		Verifier: idgithub.NewVerifier(idgithub.VerifierOptions{
-			Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
-		}),
-		Bundles: bundles,
-		Config:  cfg,
-		Custody: custodyfake.New(),
-		Store:   storemem.NewStore(),
-		Audit:   auditmem.NewAudit(),
-		SCM:     scmgithub.New(cfg.GitHubAPI, nil),
+	verifier := idgithub.NewVerifier(idgithub.VerifierOptions{
+		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
 	})
-	return server.New(cfg.Mode, server.Handlers{Exchange: svc, Version: version, BundleSHAs: shas}), nil
+	custody, st, au, scm := custodyfake.New(), storemem.NewStore(), auditmem.NewAudit(), scmgithub.New(cfg.GitHubAPI, nil)
+	hs := server.Handlers{Version: version, BundleSHAs: shas}
+	if cfg.Mode == "onboarding" {
+		// The in-memory custody has no slots; a local run creates the empty slots it onboards into.
+		for _, o := range cfg.Owners {
+			for role := range bundles[o.OwnerID].Manifests {
+				ref := config.KeyRef(o.OwnerID, role)
+				custody.Create(ref)
+				custody.Create(ref + "-next")
+			}
+		}
+		hs.Onboarding = onboarding.New(onboarding.Deps{
+			Verifier: verifier, Bundles: bundles, Config: cfg, Custody: custody, Store: st,
+			Audit: au, SCM: scm, Secrets: secretsmem.NewSecrets(),
+		})
+	} else {
+		hs.Exchange = exchange.New(exchange.Deps{
+			Verifier: verifier, Bundles: bundles, Config: cfg, Custody: custody, Store: st, Audit: au, SCM: scm,
+		})
+	}
+	return server.New(cfg.Mode, hs), nil
 }
 
 func loadBundle(o config.OwnerConfig) (*policy.Bundle, error) {

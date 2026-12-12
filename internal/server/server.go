@@ -29,6 +29,8 @@ type TokenExchanger interface {
 type Onboarder interface {
 	Start(ctx context.Context, rawOIDC, role string, rotate bool) (string, *core.BrokerError)
 	Page(ctx context.Context, state string) ([]byte, *core.BrokerError)
+	// PageCSP is the Content-Security-Policy the server sets on the page Page returns.
+	PageCSP() string
 	Callback(ctx context.Context, code, state string) *core.BrokerError
 }
 
@@ -186,9 +188,16 @@ func (s *srv) webhooks(w http.ResponseWriter, r *http.Request) {
 	s.h.Webhooks.ServeHTTP(w, r)
 }
 
-func writeHTML(w http.ResponseWriter, page []byte) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+// lockedDownCSP is the policy of an HTML response that needs no sub-resource, form target or script.
+const lockedDownCSP = "default-src 'none'"
+
+func writeHTML(w http.ResponseWriter, page []byte, csp string) {
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Content-Security-Policy", csp)
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(page)
 }
@@ -231,7 +240,7 @@ func (s *srv) onboardPage(w http.ResponseWriter, r *http.Request) {
 		fail(w, be)
 		return
 	}
-	writeHTML(w, page)
+	writeHTML(w, page, s.h.Onboarding.PageCSP())
 }
 
 func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
@@ -249,5 +258,5 @@ func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
 		fail(w, be)
 		return
 	}
-	writeHTML(w, []byte("<!doctype html><title>ibroker</title><p>App registered.</p>"))
+	writeHTML(w, []byte("<!doctype html><title>ibroker</title><p>App registered.</p>"), lockedDownCSP)
 }
