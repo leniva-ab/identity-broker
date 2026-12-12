@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"cloud.google.com/go/firestore"
 	auditaws "github.com/leniva-ab/identity-broker/internal/audit/aws"
 	auditgcp "github.com/leniva-ab/identity-broker/internal/audit/gcp"
+	auditjsonl "github.com/leniva-ab/identity-broker/internal/audit/jsonl"
 	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/awsx"
 	"github.com/leniva-ab/identity-broker/internal/config"
@@ -25,14 +27,19 @@ import (
 	storemem "github.com/leniva-ab/identity-broker/internal/store/memory"
 )
 
-// CloudAdapters builds the custody, state, audit and secret ports of cfg.Cloud. The caller adds
+// CloudAdapters builds the custody, state, audit and secret ports of cfg.Cloud; stderr takes the
+// local cloud's warning and audit lines. The caller adds
 // the identity verifier and the SCM client. Slots is set only where the process creates empty
 // key slots itself; on GCP the operator's infrastructure code owns them.
-func CloudAdapters(ctx context.Context, cfg *config.Config) (Adapters, error) {
+func CloudAdapters(ctx context.Context, cfg *config.Config, stderr io.Writer) (Adapters, error) {
 	switch cfg.Cloud {
 	case "local":
+		if os.Getenv("IBROKER_ALLOW_LOCAL") != "1" {
+			return Adapters{}, errors.New("cloud local keeps keys and state in memory; refusing to start (set IBROKER_ALLOW_LOCAL=1 to allow)")
+		}
+		fmt.Fprintln(stderr, "warning: cloud local: keys, state and secrets live in memory and vanish on exit; audit goes to stderr; not for production")
 		c := custodyfake.New()
-		return Adapters{Custody: c, Store: storemem.NewStore(), Audit: auditmem.NewAudit(),
+		return Adapters{Custody: c, Store: storemem.NewStore(), Audit: auditjsonl.New(stderr),
 			Secrets: secretsmem.NewSecrets(), Slots: c}, nil
 	case "gcp":
 		return buildGCP(ctx, cfg.GCP)

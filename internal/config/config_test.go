@@ -85,6 +85,28 @@ func TestLoadLocalAllowsHTTPLoopback(t *testing.T) {
 	}
 }
 
+func TestCombinedModeOnlyOnLocalCloud(t *testing.T) {
+	local := strings.Replace(base, "cloud: gcp", "cloud: local", 1)
+	local = strings.Replace(local, "https://broker.example.com", "http://localhost:8080", 1)
+	local += "github_api: http://127.0.0.1:9000\ngithub_web: http://localhost:9001\n" +
+		"oidc_issuer: http://127.0.0.1:9002\njwks_url: http://127.0.0.1:9002/jwks\n"
+	c, err := Load(write(t, strings.Replace(local, "mode: exchange", "mode: combined", 1)))
+	if err != nil || c.Mode != "combined" {
+		t.Fatalf("local combined: %v %+v", err, c)
+	}
+	for _, cloud := range []string{"gcp", "aws"} {
+		body := strings.Replace(base, "mode: exchange", "mode: combined", 1)
+		body = strings.Replace(body, "cloud: gcp", "cloud: "+cloud, 1)
+		if _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), "combined") {
+			t.Fatalf("%s combined: %v", cloud, err)
+		}
+	}
+	noURL := strings.Replace(strings.Replace(local, "mode: exchange", "mode: combined", 1), "public_url: http://localhost:8080\n", "", 1)
+	if _, err := Load(write(t, noURL)); err == nil {
+		t.Fatal("combined needs public_url")
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	owner2 := `  - owner_id: 42
     login: other

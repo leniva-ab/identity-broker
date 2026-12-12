@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -57,6 +58,7 @@ func TestServeRequiresConfig(t *testing.T) {
 }
 
 func TestServeRejectsBadBundle(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
 	bp, _ := buildBundle(t)
 	t.Setenv("IBROKER_CONFIG", writeConfig(t, "local", bp, strings.Repeat("0", 64)))
 	t.Setenv("PORT", "0")
@@ -148,9 +150,10 @@ func TestServeGCPNeedsGCPSection(t *testing.T) {
 }
 
 func TestBuildHandlerLocalServesHealthz(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
 	bp, sha := buildBundle(t)
 	cfgPath := writeConfig(t, "local", bp, sha)
-	h, err := buildHandler(context.Background(), cfgPath)
+	h, err := buildHandler(context.Background(), cfgPath, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +196,7 @@ func TestBuildHandlerLocalServesHealthz(t *testing.T) {
 }
 
 func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
 	bp, sha := buildBundle(t)
 	p := writeConfig(t, "local", bp, sha)
 	raw, err := os.ReadFile(p)
@@ -203,7 +207,7 @@ func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
 	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := buildHandler(context.Background(), p)
+	h, err := buildHandler(context.Background(), p, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,8 +226,9 @@ func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
 }
 
 func TestBuildHandlerExchangeModeWiresWebhooks(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
 	bp, sha := buildBundle(t)
-	h, err := buildHandler(context.Background(), writeConfig(t, "local", bp, sha))
+	h, err := buildHandler(context.Background(), writeConfig(t, "local", bp, sha), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,5 +254,44 @@ func TestServeGCPRefusesEmulatorHost(t *testing.T) {
 	code, _, errs = exec("serve")
 	if code != 1 || strings.Contains(errs, "refusing") || !strings.Contains(errs, "gcp.project") {
 		t.Fatalf("with opt-in: code=%d err=%q", code, errs)
+	}
+}
+
+func TestServeLocalCloudNeedsAllowLocal(t *testing.T) {
+	bp, sha := buildBundle(t)
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "local", bp, sha))
+	t.Setenv("IBROKER_ALLOW_LOCAL", "")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "IBROKER_ALLOW_LOCAL=1") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestBuildHandlerCombinedModeServesBothRouteSets(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
+	bp, sha := buildBundle(t)
+	p := writeConfig(t, "local", bp, sha)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "mode: exchange\n", "mode: combined\npublic_url: http://127.0.0.1:1\n", 1)
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errs bytes.Buffer
+	h, err := buildHandler(context.Background(), p, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errs.String(), "warning") {
+		t.Fatalf("no startup warning: %q", errs.String())
+	}
+	for path, want := range map[string]int{"/v1/tokens": 401, "/v1/apps/onboarding": 401, "/v1/webhooks/github": 401} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"role":"release"}`)))
+		if w.Code != want {
+			t.Errorf("%s: %d want %d", path, w.Code, want)
+		}
 	}
 }

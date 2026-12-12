@@ -45,16 +45,17 @@ type Handlers struct {
 
 type srv struct{ h Handlers }
 
-// New returns the router for mode ("exchange" or "onboarding"). Anything else is 404.
+// New returns the router for mode ("exchange", "onboarding" or "combined"). Anything else is 404.
 func New(mode string, h Handlers) http.Handler {
 	s := &srv{h: h}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
-	switch mode {
-	case "exchange":
+	// "combined" serves both route sets from one process; config allows it only on the local cloud.
+	if mode == "exchange" || mode == "combined" {
 		mux.HandleFunc("POST /v1/tokens", s.tokens)
 		mux.HandleFunc("POST /v1/webhooks/github", s.webhooks)
-	case "onboarding":
+	}
+	if mode == "onboarding" || mode == "combined" {
 		mux.HandleFunc("POST /v1/apps/onboarding", s.onboardStart)
 		mux.HandleFunc("GET /v1/apps/onboarding/{state}", s.onboardPage)
 		mux.HandleFunc("GET /v1/apps/callback", s.onboardCallback)

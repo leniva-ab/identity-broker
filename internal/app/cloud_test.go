@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/leniva-ab/identity-broker/internal/config"
+	"github.com/leniva-ab/identity-broker/internal/core"
 )
 
 func TestBuildAWSWithEmulatorEndpoint(t *testing.T) {
@@ -63,5 +65,38 @@ func TestGCPTestOnlyFakesNeedEmulatorOptIn(t *testing.T) {
 	ad, err := buildGCP(context.Background(), g)
 	if err != nil || ad.Custody == nil || ad.Store == nil || ad.Audit == nil || ad.Secrets == nil {
 		t.Fatalf("with opt-in: %+v %v", ad, err)
+	}
+}
+
+func TestLocalCloudNeedsAllowLocal(t *testing.T) {
+	cfg := &config.Config{Cloud: "local"}
+	var errs bytes.Buffer
+	for _, v := range []string{"", "0", "true", "yes"} {
+		t.Setenv("IBROKER_ALLOW_LOCAL", v)
+		if _, err := CloudAdapters(context.Background(), cfg, &errs); err == nil || !strings.Contains(err.Error(), "IBROKER_ALLOW_LOCAL=1") {
+			t.Fatalf("IBROKER_ALLOW_LOCAL=%q: %v", v, err)
+		}
+	}
+	if errs.Len() != 0 {
+		t.Fatalf("a refused start warned: %q", errs.String())
+	}
+}
+
+func TestLocalCloudWarnsAndAuditsToStderr(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
+	var errs bytes.Buffer
+	ad, err := CloudAdapters(context.Background(), &config.Config{Cloud: "local"}, &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := errs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "warning") || !strings.Contains(got, "local") {
+		t.Fatalf("startup warning: %q", got)
+	}
+	errs.Reset()
+	if err := ad.Audit.Write(context.Background(), core.AuditRecord{ID: "abc", Kind: "deny"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := errs.String(); !strings.Contains(got, `"ID":"abc"`) || strings.Count(got, "\n") != 1 {
+		t.Fatalf("audit line: %q", got)
 	}
 }

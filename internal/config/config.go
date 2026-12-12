@@ -120,14 +120,18 @@ func (c *Config) validate() error {
 	}
 	switch c.Mode {
 	case "exchange", "onboarding":
+	case "combined":
+		if c.Cloud != "local" {
+			return errors.New("mode combined is only allowed with cloud local")
+		}
 	default:
-		return fmt.Errorf("mode %q must be exchange or onboarding", c.Mode)
+		return fmt.Errorf("mode %q must be exchange, onboarding or combined", c.Mode)
 	}
 	if c.Audience == "" {
 		return errors.New("audience is required")
 	}
-	if c.Mode == "onboarding" && c.PublicURL == "" {
-		return errors.New("public_url is required in onboarding mode")
+	if c.Mode != "exchange" && c.PublicURL == "" {
+		return fmt.Errorf("public_url is required in %s mode", c.Mode)
 	}
 	urls := map[string]string{
 		"github_api": c.GitHubAPI, "github_web": c.GitHubWeb,

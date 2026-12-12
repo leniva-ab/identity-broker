@@ -28,7 +28,7 @@ func runServe(stderr io.Writer) int {
 	if path == "" {
 		return fail(errors.New("IBROKER_CONFIG is required"))
 	}
-	h, err := buildHandler(context.Background(), path)
+	h, err := buildHandler(context.Background(), path, stderr)
 	if err != nil {
 		return fail(err)
 	}
@@ -56,7 +56,7 @@ func runServe(stderr io.Writer) int {
 }
 
 // buildHandler loads the config and every pinned bundle, and fails before anything listens.
-func buildHandler(ctx context.Context, cfgPath string) (http.Handler, error) {
+func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.Handler, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func buildHandler(ctx context.Context, cfgPath string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	ad, err := app.CloudAdapters(ctx, cfg)
+	ad, err := app.CloudAdapters(ctx, cfg, stderr)
 	if err != nil {
 		return nil, err
 	}

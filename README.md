@@ -46,6 +46,19 @@ Each target starts its containers, runs the tests and always tears the stack dow
 `bin/contract-results-compose.json`. The AWS targets only talk to the local emulator, with dummy
 credentials generated per run; never point them at a real AWS account.
 
+### Running the broker on a laptop
+
+`cloud: local` keeps keys, state and secrets in memory and writes each audit record as one JSON
+line to stderr. It refuses to start unless `IBROKER_ALLOW_LOCAL=1` is set, and it prints a
+warning on start. `mode: combined` (local cloud only) serves the exchange and onboarding routes
+and the webhook endpoint from one process, so onboarding and token exchange share state:
+
+```sh
+IBROKER_ALLOW_LOCAL=1 IBROKER_CONFIG=config.yaml bin/ibroker serve
+```
+
+Everything vanishes on exit. Do not use it in production.
+
 ### Flow player
 
 The player is static. Serve the repository root and open `/site/`:

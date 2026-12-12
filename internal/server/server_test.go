@@ -93,6 +93,12 @@ func TestRoutesPerMode(t *testing.T) {
 		{"onboarding", "POST", "/healthz", 405, "GET"},
 		{"onboarding", "POST", "/v1/tokens", 404, ""},
 		{"onboarding", "POST", "/v1/webhooks/github", 404, ""},
+		{"combined", "POST", "/v1/tokens", 200, ""},
+		{"combined", "POST", "/v1/webhooks/github", 202, ""},
+		{"combined", "POST", "/v1/apps/onboarding", 200, ""},
+		{"combined", "GET", "/v1/apps/onboarding/st1", 200, ""},
+		{"combined", "GET", "/v1/apps/callback?code=c&state=s", 200, ""},
+		{"combined", "GET", "/healthz", 200, ""},
 	}
 	for _, c := range cases {
 		body := ""
