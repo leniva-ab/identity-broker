@@ -45,3 +45,23 @@ func TestBuildAWSEmulatorIgnoresSharedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGCPTestOnlyFakesNeedEmulatorOptIn(t *testing.T) {
+	t.Setenv("IBROKER_TEST_ONLY_GCP_FAKES", "1")
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "127.0.0.1:1")
+	g := config.GCPConfig{Project: "p"}
+	t.Setenv("IBROKER_ALLOW_EMULATOR", "")
+	if _, err := buildGCP(context.Background(), g); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Fatalf("fakes without opt-in: %v", err)
+	}
+	t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	if _, err := buildGCP(context.Background(), g); err == nil || !strings.Contains(err.Error(), "FIRESTORE_EMULATOR_HOST") {
+		t.Fatalf("fakes without emulator host: %v", err)
+	}
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "127.0.0.1:1")
+	ad, err := buildGCP(context.Background(), g)
+	if err != nil || ad.Custody == nil || ad.Store == nil || ad.Audit == nil || ad.Secrets == nil {
+		t.Fatalf("with opt-in: %+v %v", ad, err)
+	}
+}

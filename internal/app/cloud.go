@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"cloud.google.com/go/firestore"
 	auditaws "github.com/leniva-ab/identity-broker/internal/audit/aws"
 	auditgcp "github.com/leniva-ab/identity-broker/internal/audit/gcp"
 	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
@@ -15,6 +16,7 @@ import (
 	custodyaws "github.com/leniva-ab/identity-broker/internal/custody/awskms"
 	custodyfake "github.com/leniva-ab/identity-broker/internal/custody/fake"
 	custodykms "github.com/leniva-ab/identity-broker/internal/custody/gcpkms"
+	"github.com/leniva-ab/identity-broker/internal/gcpfake"
 	secretsaws "github.com/leniva-ab/identity-broker/internal/secrets/awssm"
 	secretsgcp "github.com/leniva-ab/identity-broker/internal/secrets/gcpsm"
 	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
@@ -56,12 +58,40 @@ func checkNoEmulator() error {
 	return nil
 }
 
+// testOnlyGCPFakes swaps the services without a local emulator (KMS, Secret Manager, Logging)
+// for stand-ins on the Firestore emulator; it exists for the compose end-to-end suite.
+const testOnlyGCPFakes = "IBROKER_TEST_ONLY_GCP_FAKES"
+
+// buildGCPTestOnly keeps keys and secrets in plain Firestore documents and audit in memory, so
+// it refuses to run without the emulator opt-in and a Firestore emulator host.
+func buildGCPTestOnly(ctx context.Context, g config.GCPConfig) (Adapters, error) {
+	if os.Getenv("IBROKER_ALLOW_EMULATOR") != "1" {
+		return Adapters{}, fmt.Errorf("%s is set; refusing to use test-only fakes (set IBROKER_ALLOW_EMULATOR=1 to allow)", testOnlyGCPFakes)
+	}
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		return Adapters{}, fmt.Errorf("%s needs FIRESTORE_EMULATOR_HOST", testOnlyGCPFakes)
+	}
+	st, err := storefs.New(ctx, g.Project, g.FirestorePrefix)
+	if err != nil {
+		return Adapters{}, err
+	}
+	fc, err := firestore.NewClient(ctx, g.Project)
+	if err != nil {
+		return Adapters{}, fmt.Errorf("firestore client: %w", err)
+	}
+	c := gcpfake.NewCustody(fc)
+	return Adapters{Custody: c, Store: st, Audit: auditmem.NewAudit(), Secrets: gcpfake.NewSecrets(fc), Slots: c}, nil
+}
+
 func buildGCP(ctx context.Context, g config.GCPConfig) (Adapters, error) {
 	if err := checkNoEmulator(); err != nil {
 		return Adapters{}, err
 	}
 	if g.Project == "" {
 		return Adapters{}, errors.New("gcp.project is required when cloud is gcp")
+	}
+	if os.Getenv(testOnlyGCPFakes) != "" {
+		return buildGCPTestOnly(ctx, g)
 	}
 	if g.KeyRing == "" {
 		return Adapters{}, errors.New("gcp.key_ring is required when cloud is gcp")
