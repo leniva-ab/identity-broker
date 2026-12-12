@@ -45,7 +45,7 @@ Set these in the policy repository:
   The workflows download `ibroker_<version without v>_linux_amd64`.
 - `IBROKER_SHA256`: SHA-256 of that binary. The workflows fail when it is missing or differs.
 - `IBROKER_AUDIENCE`, `IBROKER_ONBOARDING_URL`: audience and base URL of the onboarding service.
-- Environment `onboarding`: required reviewers, or on a free personal account the owner as the only actor.
+- Environment `onboarding`: required reviewers (on a free personal account the owner as the only actor) and deployment branches restricted to `main`.
 
 ## Rules worth knowing
 
@@ -66,4 +66,4 @@ gh attestation verify policy-bundle-<sha>.tar.gz --repo <owner>/identity-broker-
   --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
-Protect `main` with a ruleset that requires the `ci` check and CODEOWNERS review.
+Protect `main` with a ruleset that requires the `ci` check (the job name in `ci.yml`) and CODEOWNERS review.
