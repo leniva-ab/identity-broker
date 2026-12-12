@@ -1,0 +1,7 @@
+.git
+.worktrees
+.superpowers
+.claude
+bin
+site
+**/node_modules
