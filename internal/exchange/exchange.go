@@ -17,7 +17,11 @@ import (
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
-const cacheTTL = 15 * time.Minute
+const (
+	cacheTTL = 15 * time.Minute
+	// refreshEvery limits how often a cache miss may refetch one installation.
+	refreshEvery = 30 * time.Second
+)
 
 // Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
 type Deps struct {
@@ -32,15 +36,19 @@ type Deps struct {
 	NewID    func() string
 }
 
+// cacheKey includes the App ID: after a rotation the new App has its own installation.
 type cacheKey struct {
 	owner int64
 	role  string
+	appID int64
 }
 
 type cacheEntry struct {
 	installationID int64
 	repos          []core.Repo
 	expires        time.Time
+	// refreshed is when a cache miss last refetched this entry; zero if it never did.
+	refreshed time.Time
 }
 
 // Service performs token exchanges.
@@ -141,9 +149,14 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 		return j, nil
 	}
 
-	entry, be := s.installation(ctx, claims.RepositoryOwnerID, req.Role, now, jwt)
+	entry, fresh, be := s.installation(ctx, reg, now, jwt)
 	if be != nil {
 		return deny(be)
+	}
+	if !fresh && missesRepos(rule, claims, req, entry) {
+		if entry, be = s.refreshOnMiss(ctx, reg, entry, now, jwt); be != nil {
+			return deny(be)
+		}
 	}
 	perms, be := resolvePermissions(req, rule, bundle)
 	if be != nil {
@@ -210,20 +223,40 @@ func unavailable(err error, r core.Reason) *core.BrokerError {
 	return core.Deny(503, r).WithErr(err)
 }
 
-func (s *Service) installation(ctx context.Context, owner int64, role string, now time.Time,
-	jwt func() (string, *core.BrokerError)) (cacheEntry, *core.BrokerError) {
-	k := cacheKey{owner, role}
+// installation returns the cached entry of reg's App, or fetches it. fresh is true when this
+// call fetched it, so the caller need not refresh it again on a miss.
+func (s *Service) installation(ctx context.Context, reg core.Registration, now time.Time,
+	jwt func() (string, *core.BrokerError)) (e cacheEntry, fresh bool, be *core.BrokerError) {
+	k := cacheKey{reg.OwnerID, reg.Role, reg.AppID}
 	s.mu.Lock()
 	e, ok := s.cache[k]
 	s.mu.Unlock()
 	if ok && now.Before(e.expires) {
+		return e, false, nil
+	}
+	e, be = s.fetchInstallation(ctx, k, cacheEntry{}, now, jwt)
+	return e, true, be
+}
+
+// refreshOnMiss refetches the installation's repositories when a wanted repository is not in
+// the cached list, at most once per refreshEvery per key; otherwise it returns e unchanged.
+func (s *Service) refreshOnMiss(ctx context.Context, reg core.Registration, e cacheEntry, now time.Time,
+	jwt func() (string, *core.BrokerError)) (cacheEntry, *core.BrokerError) {
+	if !e.refreshed.IsZero() && now.Sub(e.refreshed) < refreshEvery {
 		return e, nil
 	}
+	return s.fetchInstallation(ctx, cacheKey{reg.OwnerID, reg.Role, reg.AppID}, e, now, jwt)
+}
+
+// fetchInstallation reads the installation and its repositories. old is the entry a miss is
+// replacing; its refresh time moves forward even when the new list is the same.
+func (s *Service) fetchInstallation(ctx context.Context, k cacheKey, old cacheEntry, now time.Time,
+	jwt func() (string, *core.BrokerError)) (cacheEntry, *core.BrokerError) {
 	j, be := jwt()
 	if be != nil {
 		return cacheEntry{}, be
 	}
-	id, err := s.d.SCM.FindInstallation(ctx, j, owner)
+	id, err := s.d.SCM.FindInstallation(ctx, j, k.owner)
 	if err != nil {
 		return cacheEntry{}, unavailable(err, core.ReasonSCMUnavailable)
 	}
@@ -231,11 +264,44 @@ func (s *Service) installation(ctx context.Context, owner int64, role string, no
 	if err != nil {
 		return cacheEntry{}, unavailable(err, core.ReasonSCMUnavailable)
 	}
-	e = cacheEntry{installationID: id, repos: repos, expires: now.Add(cacheTTL)}
+	e := cacheEntry{installationID: id, repos: repos, expires: now.Add(cacheTTL)}
+	if old.installationID != 0 {
+		e.refreshed = now
+	}
 	s.mu.Lock()
 	s.cache[k] = e
 	s.mu.Unlock()
 	return e, nil
+}
+
+// missesRepos reports whether a repository the request needs is absent from the cached list:
+// a requested name, or the caller's own repository when the rule defaults to it.
+func missesRepos(rule *policy.Rule, c core.Claims, req core.TokenRequest, e cacheEntry) bool {
+	byID := map[int64]bool{}
+	byName := map[string]bool{}
+	for _, r := range e.repos {
+		byID[r.ID] = true
+		byName[strings.ToLower(r.Name)] = true
+	}
+	for _, n := range req.Repositories {
+		if !byName[strings.ToLower(n)] {
+			return true
+		}
+	}
+	if len(req.Repositories) > 0 {
+		return false
+	}
+	switch rule.Targets.Kind {
+	case "same-repository", "owner-repositories":
+		return !byID[c.RepositoryID]
+	case "listed":
+		for _, r := range rule.Targets.Repositories {
+			if !byID[r.ID] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // resolvePermissions defaults to the rule's permissions and holds the result to the role's manifest.
@@ -390,7 +456,7 @@ func (s *Service) InstallationRepos(ctx context.Context, ownerID int64, role str
 		return nil, core.Deny(403, core.ReasonNoMatchingRule)
 	}
 	now := s.d.Now()
-	entry, be := s.installation(ctx, ownerID, role, now, func() (string, *core.BrokerError) {
+	entry, _, be := s.installation(ctx, reg, now, func() (string, *core.BrokerError) {
 		j, err := core.BuildAppJWT(ctx, s.d.Custody, reg.KeyRef, reg.AppID, now)
 		if err != nil {
 			return "", unavailable(err, core.ReasonKMSUnavailable)
@@ -461,15 +527,24 @@ func (s *Service) MintInternal(ctx context.Context, ownerID int64, role string, 
 		appJWT = j
 		return j, nil
 	}
-	entry, be := s.installation(ctx, ownerID, role, now, jwt)
+	entry, fresh, be := s.installation(ctx, reg, now, jwt)
 	if be != nil {
 		return core.Token{}, be
 	}
-	inInstall := false
-	for _, r := range entry.repos {
-		inInstall = inInstall || (r.ID == repoIDs[0] && r.OwnerID == ownerID)
+	inInstall := func(e cacheEntry) bool {
+		for _, r := range e.repos {
+			if r.ID == repoIDs[0] && r.OwnerID == ownerID {
+				return true
+			}
+		}
+		return false
 	}
-	if !inInstall {
+	if !fresh && !inInstall(entry) {
+		if entry, be = s.refreshOnMiss(ctx, reg, entry, now, jwt); be != nil {
+			return core.Token{}, be
+		}
+	}
+	if !inInstall(entry) {
 		return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
 	}
 	j, be := jwt()

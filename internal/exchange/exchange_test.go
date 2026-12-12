@@ -694,6 +694,85 @@ func TestExchangeInstallationCache(t *testing.T) {
 	}
 }
 
+func (f *fx) lookups() int {
+	n := 0
+	for _, r := range f.gh.Requests() {
+		if r.Method == "GET" && r.Path == "/app/installations" {
+			n++
+		}
+	}
+	return n
+}
+
+// A repository the org admin creates after the installation was cached must still be
+// seedable: a miss refreshes the installation's repository list once.
+func TestExchangeRefreshesInstallationOnMiss(t *testing.T) {
+	f := newFx(t)
+	f.gh.SetRepoEmpty("leniva-ab/empty-repo", true)
+	if _, err, _ := f.exch("org-admin", nil, core.TokenRequest{Repositories: []string{"empty-repo"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.lookups()
+
+	fresh := core.Repo{ID: 4000002, OwnerID: ownerID, Name: "fresh-repo", FullName: "leniva-ab/fresh-repo"}
+	f.gh.AddRepo(f.insts["org-admin"], fresh)
+	f.gh.SetRepoEmpty(fresh.FullName, true)
+	res, err, _ := f.exch("org-admin", nil, core.TokenRequest{Repositories: []string{"fresh-repo"}})
+	if err != nil || len(res.Repositories) != 1 || res.Repositories[0] != "fresh-repo" {
+		t.Fatalf("seed of a new repository: %v %+v", err, res)
+	}
+	if f.lookups() != before+1 {
+		t.Fatalf("lookups=%d want %d", f.lookups(), before+1)
+	}
+
+	// At most one refresh per key per 30 s: a second miss inside the window is denied
+	// without another lookup, and a miss after it refreshes again.
+	f.now = f.now.Add(10 * time.Second)
+	if _, err, _ := f.exch("org-admin", nil, core.TokenRequest{Repositories: []string{"nope-repo"}}); err == nil || err.Reason != core.ReasonScopeExceedsPolicy {
+		t.Fatalf("unknown repository: %v", err)
+	}
+	if f.lookups() != before+1 {
+		t.Fatalf("refresh not rate limited: lookups=%d", f.lookups())
+	}
+	f.now = f.now.Add(25 * time.Second)
+	if _, err, _ := f.exch("org-admin", nil, core.TokenRequest{Repositories: []string{"nope-repo"}}); err == nil || err.Reason != core.ReasonScopeExceedsPolicy {
+		t.Fatalf("unknown repository: %v", err)
+	}
+	if f.lookups() != before+2 {
+		t.Fatalf("lookups=%d want %d", f.lookups(), before+2)
+	}
+}
+
+// After a rotation the new App has its own installation: the cache key includes the App ID.
+func TestExchangeCacheKeyIncludesAppID(t *testing.T) {
+	f := newFx(t)
+	if _, err, _ := f.exch("release", nil, core.TokenRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.lookups()
+	reg, _, _ := f.st.GetRegistration(context.Background(), ownerID, "release")
+
+	newApp, newInst := int64(500), int64(9500)
+	priv := appKey(t, 0)
+	f.gh.TrustAppKey(newApp, &priv.PublicKey)
+	f.gh.AddInstallation(newApp, newInst, ownerID)
+	f.keyRefs[newApp] = reg.KeyRef
+	for _, r := range []core.Repo{{ID: 3000001, OwnerID: ownerID, Name: "service-a", FullName: "leniva-ab/service-a"}} {
+		f.gh.AddRepo(newInst, r)
+	}
+	if err := f.st.PutRegistration(context.Background(), core.Registration{
+		OwnerID: ownerID, Role: "release", AppID: newApp, KeyRef: reg.KeyRef, Status: "registered",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err, _ := f.exch("release", nil, core.TokenRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if f.lookups() != before+1 {
+		t.Fatalf("lookups=%d want %d: the old App's installation was reused", f.lookups(), before+1)
+	}
+}
+
 func TestExchangeAuditNeverHoldsToken(t *testing.T) {
 	f := newFx(t)
 	var strs []string

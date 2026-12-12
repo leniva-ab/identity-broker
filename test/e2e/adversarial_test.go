@@ -567,6 +567,19 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		if len(toks) != before+2 || e.gh.TokenValid(toks[len(toks)-2]) || !e.gh.TokenValid(toks[len(toks)-1]) {
 			t.Fatalf("probe/seed tokens: %d minted", len(toks)-before)
 		}
+
+		// An org admin creates the repository after the installation was cached (SPEC §8.1).
+		t.Run("repository created after a first mint", func(t *testing.T) {
+			e := newEnv(t, opts{})
+			e.wantDeny(e.exchangeClaims(seedClaims(seedWF), nil, "org-admin", []string{"old-repo"}, nil), 403, "SCOPE_EXCEEDS_POLICY")
+			const lateID = int64(5000099)
+			e.gh.AddRepo(9000+e.appIDs["org-admin"], core.Repo{ID: lateID, OwnerID: ownerID, Name: "late-repo", FullName: "leniva-ab/late-repo"})
+			e.gh.SetRepoEmpty("leniva-ab/late-repo", true)
+			e.wantOK(e.exchangeClaims(seedClaims(seedWF), nil, "org-admin", []string{"late-repo"}, nil))
+			if ids, _ := e.gh.LastMint(); len(ids) != 1 || ids[0] != lateID {
+				t.Fatalf("seed token for %v", ids)
+			}
+		})
 	})
 
 	t.Run("A-13", func(t *testing.T) { sweep(t) })
