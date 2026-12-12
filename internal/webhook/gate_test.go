@@ -3,6 +3,7 @@ package webhook_test
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ const (
 	gateDepID  = int64(55)
 	gateRunURL = "/repos/leniva-ab/service-a/actions/runs/1/deployment_protection_rule"
 	gateEnv    = "production"
+	gateSuite  = int64(500)
 )
 
 var gateSHA = strings.Repeat("2", 40)
@@ -31,6 +33,8 @@ type gateOpts struct {
 	freeze     bool
 	envNoRule  bool
 	failPath   string
+	callback   string
+	head       string // "" = the deployed SHA; "none" = branch missing
 }
 
 // gate builds a fixture whose deployment satisfies every check, then lets the case break one.
@@ -54,18 +58,32 @@ func (f *fx) gate(mut func(*gateOpts)) *httptest.ResponseRecorder {
 	f.bundle.Policies["deploy-gate"] = rp
 	if o.deployment != nil {
 		f.gh.SetDeployment(repoName, *o.deployment)
-		f.gh.SetRules(repoName, strings.TrimPrefix(o.deployment.Ref, "refs/heads/"), o.rules)
+		branch := strings.TrimPrefix(o.deployment.Ref, "refs/heads/")
+		f.gh.SetRules(repoName, branch, o.rules)
+		switch o.head {
+		case "":
+			f.gh.SetBranch(repoName, branch, o.deployment.SHA)
+		case "none":
+		default:
+			f.gh.SetBranch(repoName, branch, o.head)
+		}
+		f.gh.SetRun(repoName, 1, gateSuite)
 		if !o.noChecks {
-			f.gh.SetCheckRuns(repoName, o.deployment.SHA, o.checks)
+			own := core.CheckRun{Name: "deploy", Status: "waiting", CheckSuiteID: gateSuite}
+			f.gh.SetCheckRuns(repoName, o.deployment.SHA, append(slices.Clone(o.checks), own))
 		}
 	}
 	if o.failPath != "" {
 		f.gh.FailNext(o.failPath, 500)
 	}
+	cb := gateRunURL
+	if o.callback != "" {
+		cb = o.callback
+	}
 	body, _ := json.Marshal(map[string]any{
 		"action":                  "requested",
 		"environment":             o.payloadEnv,
-		"deployment_callback_url": f.gh.URL + gateRunURL,
+		"deployment_callback_url": f.gh.URL + cb,
 		"deployment":              map[string]any{"id": gateDepID, "ref": "forged", "sha": strings.Repeat("9", 40), "environment": "forged"},
 		"installation":            map[string]any{"id": 9103, "account": map[string]any{"id": ownerID}},
 		"repository":              map[string]any{"id": repoID, "full_name": repoName},
@@ -76,7 +94,7 @@ func (f *fx) gate(mut func(*gateOpts)) *httptest.ResponseRecorder {
 func (f *fx) answers() []map[string]any {
 	var out []map[string]any
 	for _, r := range f.gh.Requests() {
-		if r.Method == "POST" && r.Path == gateRunURL {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/deployment_protection_rule") {
 			b, _ := r.Body.(map[string]any)
 			out = append(out, b)
 		}
@@ -111,6 +129,14 @@ func TestDeployGateRejects(t *testing.T) {
 		{"active freeze", func(o *gateOpts) { o.freeze = true }, "change freeze active"},
 		{"api error", func(o *gateOpts) { o.failPath = "/repos/leniva-ab/service-a/deployments/55" }, "lookup failed"},
 		{"deployment missing", func(o *gateOpts) { o.deployment = nil }, "lookup failed"},
+		{"branch moved past deployed sha", func(o *gateOpts) { o.head = strings.Repeat("7", 40) }, "ref not at deployed commit"},
+		{"branch missing (tag named like a branch)", func(o *gateOpts) { o.head = "none" }, "lookup failed"},
+		{"ref is a commit sha", func(o *gateOpts) { o.deployment.Ref = gateSHA }, "ref is a commit"},
+		{"run lookup fails", func(o *gateOpts) { o.failPath = "/repos/leniva-ab/service-a/actions/runs/1" }, "lookup failed"},
+		{"malformed callback url", func(o *gateOpts) {
+			o.callback = "/repos/leniva-ab/service-a/actions/runs/01/deployment_protection_rule"
+		}, "invalid callback"},
+		{"callback for another repository", func(o *gateOpts) { o.callback = "/repos/leniva-ab/service-b/actions/runs/1/deployment_protection_rule" }, "invalid callback"},
 		{"tag deployment", func(o *gateOpts) { o.deployment.Ref = "refs/tags/v1.0.0" }, "tag deployments unsupported"},
 		{"environment mismatch", func(o *gateOpts) { o.payloadEnv = "staging" }, "environment mismatch"},
 	}
@@ -132,6 +158,14 @@ func TestDeployGateRejects(t *testing.T) {
 				t.Fatal("token left valid")
 			}
 		})
+	}
+}
+
+func TestDeployGateApprovesOnlyWhenBranchHeadIsDeployedSHA(t *testing.T) {
+	f := newFx(t)
+	f.gate(func(o *gateOpts) { o.head = gateSHA })
+	if ans := f.answers(); len(ans) != 1 || ans[0]["state"] != "approved" {
+		t.Fatalf("answers = %v", ans)
 	}
 }
 
@@ -234,7 +268,7 @@ func (f *fx) clearRules() {
 func listed(ids ...int64) policy.Targets {
 	t := policy.Targets{Kind: policy.TargetListed}
 	for _, id := range ids {
-		t.Repositories = append(t.Repositories, policy.RepoRef{ID: id, Name: map[int64]string{repoID: "service-a", 3000002: "service-b"}[id]})
+		t.Repositories = append(t.Repositories, policy.RepoRef{ID: id, Name: map[int64]string{repoID: "service-a", 3000002: "service-b", 3000003: "service-c"}[id]})
 	}
 	return t
 }
@@ -362,6 +396,59 @@ func TestGuardrailAlerts(t *testing.T) {
 		f.ruleset("deleted", 77, false)
 		if len(f.alerts()) != 1 {
 			t.Fatalf("alerts = %v", f.alerts())
+		}
+	})
+
+	t.Run("protection read falls back to another role, then one alert for the rest", func(t *testing.T) {
+		f := newFx(t)
+		f.clearRules()
+		// service-c is installed for deploy-gate only; 3000008 and 3000009 for nobody.
+		f.gh.AddRepo(9103, core.Repo{ID: 3000003, OwnerID: ownerID, Name: "service-c", FullName: "leniva-ab/service-c"})
+		f.gh.SetRules("leniva-ab/service-c", "main", []string{"deletion"})
+		f.setRules("release",
+			policy.Rule{Name: "c", Match: policy.Match{Ref: "refs/heads/main"}, Targets: listed(3000003)},
+			policy.Rule{Name: "x", Match: policy.Match{Ref: "refs/heads/main"}, Targets: listed(3000008, 3000009)},
+			policy.Rule{Name: "y", Match: policy.Match{Ref: "refs/heads/dev"}, Targets: listed(3000009)})
+		f.ruleset("deleted", 77, false)
+		got := f.alerts()
+		if len(got) != 1 || got[0].Detail["alert"] != "protection_unverifiable" {
+			t.Fatalf("alerts = %v", got)
+		}
+		ids, _ := got[0].Detail["repository_ids"].([]int64)
+		if len(ids) != 2 || ids[0] != 3000008 || ids[1] != 3000009 {
+			t.Fatalf("repository_ids = %v", got[0].Detail["repository_ids"])
+		}
+		if _, perms := f.gh.LastMint(); len(perms) != 1 || perms["metadata"] != "read" {
+			t.Fatalf("perms = %v", perms)
+		}
+	})
+
+	t.Run("policy repository is never allowed, real org-admin policy", func(t *testing.T) {
+		f := newFx(t)
+		f.cfg.Owners[0].PolicyRepositoryID = 3000002
+		f.installed(104, 3000002, 3000009)
+		got := f.alerts()
+		if len(got) != 1 || got[0].Detail["repository_id"] != int64(3000002) {
+			t.Fatalf("alerts = %v", got)
+		}
+	})
+
+	t.Run("empty-repository rule allows only empty repositories", func(t *testing.T) {
+		f := newFx(t)
+		f.clearRules()
+		f.setRules("org-admin",
+			policy.Rule{Name: "l", Targets: listed(repoID)},
+			policy.Rule{Name: "seed", Targets: policy.Targets{Kind: policy.TargetEmptyRepository}})
+		f.gh.AddRepo(9104, core.Repo{ID: 3000009, OwnerID: ownerID, Name: "r3000009", FullName: "leniva-ab/r3000009"})
+		f.gh.SetRepoEmpty("leniva-ab/r3000009", true)
+		f.gh.SetRepoEmpty("leniva-ab/r3000002", false)
+		f.installed(104, repoID, 3000009, 3000002)
+		got := f.alerts()
+		if len(got) != 1 || got[0].Detail["repository_id"] != int64(3000002) {
+			t.Fatalf("alerts = %v", got)
+		}
+		if w := f.ghWrites(); len(w) != 0 {
+			t.Fatalf("writes = %v", w)
 		}
 	})
 

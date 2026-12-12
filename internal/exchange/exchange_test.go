@@ -773,6 +773,7 @@ func TestMintInternalAllowlist(t *testing.T) {
 	}{
 		{"org-admin administration read", "org-admin", core.Permissions{"administration": "read"}, true},
 		{"org-admin organization administration read", "org-admin", core.Permissions{"organization_administration": "read"}, true},
+		{"org-admin metadata read", "org-admin", core.Permissions{"metadata": "read"}, true},
 		{"org-admin administration write", "org-admin", core.Permissions{"administration": "write"}, false},
 		{"org-admin one write among reads", "org-admin", core.Permissions{"administration": "read", "contents": "write"}, false},
 		{"release is not an in-broker role", "release", core.Permissions{"contents": "read"}, false},

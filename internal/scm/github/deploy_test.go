@@ -140,3 +140,34 @@ func TestGetDeployment(t *testing.T) {
 		t.Fatalf("sha-256 id rejected: %v", err)
 	}
 }
+
+func TestBranchHeadAndRunSuite(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	ctx := context.Background()
+	sha := strings.Repeat("c", 40)
+	e.fake.SetBranch("o/r", "release/v1", sha)
+	e.fake.SetBranch("o/r", "bad", "nothex")
+	if got, err := e.c.BranchHead(ctx, tok, "o/r", "release/v1"); err != nil || got != sha {
+		t.Fatalf("head %q %v", got, err)
+	}
+	for _, br := range []string{"missing", "bad", "", "a..b"} {
+		if _, err := e.c.BranchHead(ctx, tok, "o/r", br); err == nil {
+			t.Errorf("branch %q accepted", br)
+		}
+	}
+	e.fake.SetRun("o/r", 9, 321)
+	if got, err := e.c.RunCheckSuiteID(ctx, tok, "o/r", 9); err != nil || got != 321 {
+		t.Fatalf("suite %d %v", got, err)
+	}
+	for _, id := range []int64{0, -1, 10} {
+		if _, err := e.c.RunCheckSuiteID(ctx, tok, "o/r", id); err == nil {
+			t.Errorf("run %d accepted", id)
+		}
+	}
+	e.fake.SetCheckRuns("o/r", sha, []core.CheckRun{{Name: "ci", Status: "waiting", AppID: 1, CheckSuiteID: 321}})
+	runs, err := e.c.CheckRuns(ctx, tok, "o/r", sha)
+	if err != nil || len(runs) != 1 || runs[0].CheckSuiteID != 321 {
+		t.Fatalf("runs %+v %v", runs, err)
+	}
+}

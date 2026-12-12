@@ -84,7 +84,7 @@ type PRAPI interface {
 
 type CheckRun struct {
 	Name, Status, Conclusion string
-	AppID                    int64
+	AppID, CheckSuiteID      int64
 }
 
 // Deployment is what the API says about a deployment; a webhook payload is only a hint.
@@ -99,6 +99,10 @@ type DeployAPI interface {
 	// RefProtected is true iff a deletion, non_fast_forward, pull_request or update rule applies.
 	RefProtected(ctx context.Context, token, repoFullName, branch string) (bool, error)
 	CheckRuns(ctx context.Context, token, repoFullName, sha string) ([]CheckRun, error)
+	// BranchHead is the commit SHA a branch points to; a missing branch is an error.
+	BranchHead(ctx context.Context, token, repoFullName, branch string) (string, error)
+	// RunCheckSuiteID is the check suite of a workflow run.
+	RunCheckSuiteID(ctx context.Context, token, repoFullName string, runID int64) (int64, error)
 	// AnswerDeployment state is "approved" or "rejected".
 	AnswerDeployment(ctx context.Context, token, callbackURL, environment, state, comment string) error
 	// RepoEmpty is true when the commits API answers 409.

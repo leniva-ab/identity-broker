@@ -94,7 +94,8 @@ type event struct {
 		ID int64 `json:"id"`
 	} `json:"repository_ruleset"`
 	RepositoriesAdded []struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
 	} `json:"repositories_added"`
 	PullRequest struct {
 		Number int  `json:"number"`

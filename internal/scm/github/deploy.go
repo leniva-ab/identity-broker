@@ -99,13 +99,16 @@ func (c *Client) CheckRuns(ctx context.Context, token, repoFullName, sha string)
 				App        struct {
 					ID int64 `json:"id"`
 				} `json:"app"`
+				CheckSuite struct {
+					ID int64 `json:"id"`
+				} `json:"check_suite"`
 			} `json:"check_runs"`
 		}
 		if err := json.Unmarshal(body, &page); err != nil {
 			return errors.New("github: decode check runs")
 		}
 		for _, r := range page.CheckRuns {
-			cr := core.CheckRun{Name: r.Name, Status: r.Status, AppID: r.App.ID}
+			cr := core.CheckRun{Name: r.Name, Status: r.Status, AppID: r.App.ID, CheckSuiteID: r.CheckSuite.ID}
 			if r.Conclusion != nil {
 				cr.Conclusion = *r.Conclusion
 			}
@@ -149,4 +152,46 @@ func (c *Client) RepoEmpty(ctx context.Context, token, repoFullName string) (boo
 	default:
 		return false, err
 	}
+}
+
+func (c *Client) BranchHead(ctx context.Context, token, repoFullName, branch string) (string, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return "", err
+	}
+	if !validRef(branch) {
+		return "", errors.New("github: invalid branch name")
+	}
+	var out struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := c.get(ctx, rp+"/branches/"+escapeRef(branch), token, &out); err != nil {
+		return "", err
+	}
+	if !validSHA(out.Commit.SHA) {
+		return "", errors.New("github: malformed branch head")
+	}
+	return out.Commit.SHA, nil
+}
+
+func (c *Client) RunCheckSuiteID(ctx context.Context, token, repoFullName string, runID int64) (int64, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return 0, err
+	}
+	if err := validID(runID); err != nil {
+		return 0, err
+	}
+	var out struct {
+		CheckSuiteID int64 `json:"check_suite_id"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("%s/actions/runs/%d", rp, runID), token, &out); err != nil {
+		return 0, err
+	}
+	if out.CheckSuiteID <= 0 {
+		return 0, errors.New("github: workflow run has no check suite")
+	}
+	return out.CheckSuiteID, nil
 }

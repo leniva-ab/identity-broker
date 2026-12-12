@@ -73,6 +73,8 @@ type Server struct {
 	convs      map[string]core.Conversion
 	rulesets   map[string][]core.BypassActor
 	deploys    map[string]core.Deployment
+	branches   map[string]string
+	runs       map[string]int64
 	tokens     map[string]*issued
 	order      []string
 	failNext   map[string]int
@@ -90,7 +92,7 @@ func New(t testing.TB) *Server {
 		t: t, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
 		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
 		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{},
-		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, tokens: map[string]*issued{},
+		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, branches: map[string]string{}, runs: map[string]int64{}, tokens: map[string]*issued{},
 		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -164,6 +166,20 @@ func (s *Server) SetConversion(code string, c core.Conversion) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.convs[code] = c
+}
+
+// SetBranch sets the head commit the branches API serves; the SHA is served as given.
+func (s *Server) SetBranch(repoFullName, branch, sha string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.branches[repoFullName+"#"+branch] = sha
+}
+
+// SetRun sets the check suite of a workflow run.
+func (s *Server) SetRun(repoFullName string, runID, checkSuiteID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs[repoFullName+"#"+strconv.FormatInt(runID, 10)] = checkSuiteID
 }
 
 // SetDeployment stores a deployment of a repository; the SHA is served as given.
@@ -276,6 +292,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("POST /repos/{owner}/{repo}/actions/runs/{run}/deployment_protection_rule", s.instAuth(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/branches/{branch...}", s.instAuth(s.branch))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{run}", s.instAuth(s.run))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/deployments/{id}", s.instAuth(s.deployment))
 	mux.HandleFunc("GET /orgs/{org}/rulesets/{id}", s.instAuth(s.orgRuleset))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/rulesets/{id}", s.instAuth(s.repoRuleset))
@@ -595,7 +613,8 @@ func (s *Server) checkRuns(w http.ResponseWriter, r *http.Request) {
 		if c.Conclusion != "" {
 			concl = c.Conclusion
 		}
-		out = append(out, map[string]any{"name": c.Name, "status": c.Status, "conclusion": concl, "app": map[string]any{"id": c.AppID}})
+		out = append(out, map[string]any{"name": c.Name, "status": c.Status, "conclusion": concl, "app": map[string]any{"id": c.AppID},
+			"check_suite": map[string]any{"id": c.CheckSuiteID}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": out})
 }
@@ -620,6 +639,28 @@ func (s *Server) commits(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) branch(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	sha, ok := s.branches[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("branch")]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"commit": map[string]any{"sha": sha}})
+}
+
+func (s *Server) run(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	id, ok := s.runs[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("run")]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("run"), "check_suite_id": id})
 }
 
 func (s *Server) deployment(w http.ResponseWriter, r *http.Request) {

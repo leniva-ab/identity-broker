@@ -2,7 +2,9 @@ package webhook
 
 import (
 	"context"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
@@ -54,6 +56,10 @@ func (rt *Router) gateVerdict(ctx context.Context, d delivery, token string) str
 	if !ok || !strings.EqualFold(strings.SplitN(repo, "/", 2)[0], owner.Login) {
 		return "repository mismatch"
 	}
+	runID, ok := callbackRunID(ev.DeploymentCallbackURL, repo)
+	if !ok {
+		return "invalid callback"
+	}
 	dep, err := rt.d.SCM.GetDeployment(ctx, token, repo, ev.Deployment.ID)
 	if err != nil {
 		return "lookup failed"
@@ -64,7 +70,19 @@ func (rt *Router) gateVerdict(ctx context.Context, d delivery, token string) str
 	if strings.HasPrefix(dep.Ref, "refs/tags/") {
 		return "tag deployments unsupported"
 	}
+	// Rules and the check list are looked up by name, so the name must really be a branch whose
+	// head is the deployed commit; a tag or a commit SHA named like a branch must not pass.
+	if isHexSHA(dep.Ref) {
+		return "ref is a commit"
+	}
 	branch := strings.TrimPrefix(dep.Ref, "refs/heads/")
+	head, err := rt.d.SCM.BranchHead(ctx, token, repo, branch)
+	if err != nil {
+		return "lookup failed"
+	}
+	if head != dep.SHA {
+		return "ref not at deployed commit"
+	}
 	protected, err := rt.d.SCM.RefProtected(ctx, token, repo, branch)
 	if err != nil {
 		return "lookup failed"
@@ -72,17 +90,27 @@ func (rt *Router) gateVerdict(ctx context.Context, d delivery, token string) str
 	if !protected {
 		return "ref not protected"
 	}
+	suite, err := rt.d.SCM.RunCheckSuiteID(ctx, token, repo, runID)
+	if err != nil {
+		return "lookup failed"
+	}
 	runs, err := rt.d.SCM.CheckRuns(ctx, token, repo, dep.SHA)
 	if err != nil {
 		return "lookup failed"
 	}
-	if len(runs) == 0 {
-		return "no check runs"
-	}
+	n := 0
 	for _, r := range runs {
+		// The run asking for approval has its own check run, still waiting.
+		if r.CheckSuiteID == suite {
+			continue
+		}
+		n++
 		if r.Status != "completed" || !slices.Contains([]string{"success", "neutral", "skipped"}, r.Conclusion) {
 			return "checks not successful"
 		}
+	}
+	if n == 0 {
+		return "no check runs"
 	}
 	now := rt.d.Now()
 	policy := rt.d.Bundles[d.reg.OwnerID].Policies["deploy-gate"]
@@ -121,4 +149,35 @@ func (rt *Router) gateRecord(ctx context.Context, d delivery, outcome, reason st
 		rec.BundleSHA = "sha256:" + b.SHA256
 	}
 	_ = rt.d.Audit.Write(ctx, rec)
+}
+
+func isHexSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// callbackRunID parses /repos/{owner}/{repo}/actions/runs/{id}/deployment_protection_rule and
+// requires it to name the event's repository and a canonical positive run ID.
+func callbackRunID(raw, repo string) (int64, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return 0, false
+	}
+	seg := strings.Split(u.Path, "/")
+	if len(seg) != 8 || seg[0] != "" || seg[1] != "repos" || seg[4] != "actions" || seg[5] != "runs" ||
+		seg[7] != "deployment_protection_rule" || !strings.EqualFold(seg[2]+"/"+seg[3], repo) {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(seg[6], 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != seg[6] {
+		return 0, false
+	}
+	return id, true
 }
