@@ -1,0 +1,8 @@
+name: leniva-ab-deps-approve
+description: ibroker deps-approve role
+public: false
+default_permissions: { pull_requests: write, contents: read, metadata: read }
+default_events: [pull_request]
+hook_attributes:
+  url: https://ibroker.example.invalid/v1/webhooks
+  active: true

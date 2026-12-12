@@ -1,0 +1,14 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: deploy-gate
+rules:
+  - name: gate-production
+    targets:
+      - { id: 2000002, name: platform-app }
+    environments: [production]
+    permissions: { deployments: write, actions: read, checks: read }
+freezes:
+  - from: 2026-12-24T00:00:00Z
+    to: 2026-12-27T00:00:00Z
+    reason: holiday change freeze
+    environments: [production]

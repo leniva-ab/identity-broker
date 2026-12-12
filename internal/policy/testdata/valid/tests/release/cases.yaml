@@ -1,0 +1,76 @@
+- name: main release in production-release environment
+  rule: release-from-main
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    environment: production-release
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: allow
+- name: unprotected ref is denied
+  rule: release-from-main
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: false
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    environment: production-release
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: protected_ref
+- name: wrong environment is denied
+  rule: release-from-main
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    environment: staging
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: environment
+- name: version tag is allowed
+  rule: release-from-tag
+  claims:
+    repository_id: 3000001
+    ref: refs/tags/v1.2.3
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: allow
+- name: non-version tag is denied
+  rule: release-from-tag
+  claims:
+    repository_id: 3000001
+    ref: refs/tags/nightly
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: ref
+- name: request above the rule ceiling is denied
+  rule: release-from-tag
+  claims:
+    repository_id: 3000001
+    ref: refs/tags/v1.2.3
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write, administration: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

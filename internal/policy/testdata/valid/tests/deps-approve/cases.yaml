@@ -1,0 +1,9 @@
+- name: request within the rule is allowed
+  rule: approve-dependency-prs
+  request: { repositories: [platform-app], permissions: { pull_requests: write, contents: read } }
+  expect: allow
+- name: request above the rule ceiling is denied
+  rule: approve-dependency-prs
+  request: { repositories: [platform-app], permissions: { pull_requests: write, contents: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

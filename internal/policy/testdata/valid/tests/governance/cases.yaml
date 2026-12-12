@@ -1,0 +1,37 @@
+- name: pr-policy on a pull request ref
+  rule: post-pr-policy-check
+  claims:
+    repository_id: 3000001
+    ref: refs/pull/42/merge
+    ref_protected: false
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/pr-policy.yml@refs/heads/main"
+    event_name: pull_request
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { checks: write } }
+  expect: allow
+- name: push event is denied
+  rule: post-pr-policy-check
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/pr-policy.yml@refs/heads/main"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { checks: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: ref
+- name: other workflow is denied
+  rule: post-pr-policy-check
+  claims:
+    repository_id: 3000001
+    ref: refs/pull/42/merge
+    ref_protected: false
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: pull_request
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { checks: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: job_workflow_ref

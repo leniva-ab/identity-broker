@@ -1,0 +1,8 @@
+apiVersion: ibroker.policy/v1
+kind: Owner
+owner_id: 9000001
+login: leniva-ab
+trusted_workflow_repositories:
+  - { id: 1000001, name: identity-broker-policy }
+  - { id: 1000002, name: shared-workflows }
+  - { id: 1000003, name: repo-templates }

@@ -1,0 +1,8 @@
+name: leniva-ab-deploy-gate
+description: ibroker deploy-gate role
+public: false
+default_permissions: { deployments: write, actions: read, checks: read, metadata: read }
+default_events: [deployment_protection_rule]
+hook_attributes:
+  url: https://ibroker.example.invalid/v1/webhooks
+  active: true

@@ -1,0 +1,7 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: deps-merge
+rules:
+  - name: merge-dependency-prs
+    targets: owner-repositories
+    permissions: { contents: write, pull_requests: write }

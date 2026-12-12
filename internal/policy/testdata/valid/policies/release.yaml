@@ -1,0 +1,17 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: release
+rules:
+  - name: release-from-main
+    match:
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+      ref: refs/heads/main
+      environment: production-release
+    targets: same-repository
+    permissions: { contents: write }
+  - name: release-from-tag
+    match:
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+      ref: "refs/tags/v*"
+    targets: same-repository
+    permissions: { contents: write }

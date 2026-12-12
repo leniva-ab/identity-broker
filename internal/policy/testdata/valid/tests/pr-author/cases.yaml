@@ -1,0 +1,37 @@
+- name: policy repository workflow opens PRs in a listed repository
+  rule: open-prs-from-policy-repo
+  claims:
+    repository_id: 1000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/identity-broker-policy/.github/workflows/pr-author.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write, pull_requests: write, workflows: write } }
+  expect: allow
+- name: pull_request_target is denied
+  rule: open-prs-from-policy-repo
+  claims:
+    repository_id: 1000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/identity-broker-policy/.github/workflows/pr-author.yml@refs/heads/main"
+    event_name: pull_request_target
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: event_name
+- name: other workflow is denied
+  rule: open-prs-from-policy-repo
+  claims:
+    repository_id: 1000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: job_workflow_ref

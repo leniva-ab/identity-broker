@@ -1,0 +1,14 @@
+- name: request within the rule is allowed
+  rule: gate-production
+  request: { repositories: [platform-app], permissions: { deployments: write, actions: read } }
+  expect: allow
+- name: request above the rule ceiling is denied
+  rule: gate-production
+  request: { repositories: [platform-app], permissions: { deployments: write, contents: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY
+- name: repository outside the listed targets is denied
+  rule: gate-production
+  request: { repositories: [platform-manifest], permissions: { deployments: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

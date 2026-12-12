@@ -1,0 +1,64 @@
+- name: apply from org-config on main in the approval environment
+  rule: apply-org-config
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-apply
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { administration: write } }
+  expect: allow
+- name: apply from another repository is denied
+  rule: apply-org-config
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-apply
+    runner_environment: github-hosted
+  request: { repositories: [platform-app], permissions: { administration: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: repository_id
+- name: seed from repo-templates in org-config
+  rule: seed-empty-repository
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/repo-templates/.github/workflows/seed.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-apply
+    runner_environment: github-hosted
+  request: { repositories: [new-service], permissions: { contents: write, workflows: write } }
+  expect: allow
+- name: seed workflow without the approval environment is denied
+  rule: seed-empty-repository
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/repo-templates/.github/workflows/seed.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    runner_environment: github-hosted
+  request: { repositories: [new-service], permissions: { contents: write, workflows: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: environment
+- name: seed token never carries administration
+  rule: seed-empty-repository
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/repo-templates/.github/workflows/seed.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-apply
+    runner_environment: github-hosted
+  request: { repositories: [new-service], permissions: { contents: write, administration: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY
