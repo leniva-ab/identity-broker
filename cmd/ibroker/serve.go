@@ -13,14 +13,10 @@ import (
 	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/app"
-	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/config"
-	custodyfake "github.com/leniva-ab/identity-broker/internal/custody/fake"
 	idgithub "github.com/leniva-ab/identity-broker/internal/identity/github"
 	scmgithub "github.com/leniva-ab/identity-broker/internal/scm/github"
-	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
 	"github.com/leniva-ab/identity-broker/internal/server"
-	storemem "github.com/leniva-ab/identity-broker/internal/store/memory"
 )
 
 func runServe(stderr io.Writer) int {
@@ -32,7 +28,7 @@ func runServe(stderr io.Writer) int {
 	if path == "" {
 		return fail(errors.New("IBROKER_CONFIG is required"))
 	}
-	h, err := buildHandler(path)
+	h, err := buildHandler(context.Background(), path)
 	if err != nil {
 		return fail(err)
 	}
@@ -60,7 +56,7 @@ func runServe(stderr io.Writer) int {
 }
 
 // buildHandler loads the config and every pinned bundle, and fails before anything listens.
-func buildHandler(cfgPath string) (http.Handler, error) {
+func buildHandler(ctx context.Context, cfgPath string) (http.Handler, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
@@ -69,19 +65,15 @@ func buildHandler(cfgPath string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Cloud != "local" {
-		return nil, fmt.Errorf("cloud %q: cloud adapter not built yet", cfg.Cloud)
+	ad, err := app.CloudAdapters(ctx, cfg)
+	if err != nil {
+		return nil, err
 	}
-	custody := custodyfake.New()
-	return app.Build(cfg, bundles, app.Adapters{
-		Verifier: idgithub.NewVerifier(idgithub.VerifierOptions{
-			Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
-		}),
-		Custody: custody, Store: storemem.NewStore(), Audit: auditmem.NewAudit(),
-		SCM: scmgithub.New(cfg.GitHubAPI, nil), Secrets: secretsmem.NewSecrets(),
-		// The in-memory custody has no slots; a local run creates the empty slots it onboards into.
-		Slots: custody,
-	}, version), nil
+	ad.Verifier = idgithub.NewVerifier(idgithub.VerifierOptions{
+		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
+	})
+	ad.SCM = scmgithub.New(cfg.GitHubAPI, nil)
+	return app.Build(cfg, bundles, ad, version), nil
 }
 
 // serveHTTP serves h on ln until ctx ends, then drains in-flight requests.

@@ -154,3 +154,21 @@ func TestModeEnvOverride(t *testing.T) {
 		t.Fatal("want error for bad override")
 	}
 }
+
+func TestLoadGCPSection(t *testing.T) {
+	body := strings.Replace(base, "mode: exchange", `mode: exchange
+gcp:
+  project: my-proj
+  key_ring: projects/my-proj/locations/europe-north1/keyRings/ibroker
+  firestore_prefix: ibroker_
+  log_name: audit`, 1)
+	c, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.GCP
+	if g.Project != "my-proj" || g.KeyRing != "projects/my-proj/locations/europe-north1/keyRings/ibroker" ||
+		g.FirestorePrefix != "ibroker_" || g.LogName != "audit" {
+		t.Fatalf("gcp section: %+v", g)
+	}
+}

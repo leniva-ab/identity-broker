@@ -72,19 +72,26 @@ func TestServeRejectsBadBundle(t *testing.T) {
 
 func TestServeCloudAdaptersNotBuilt(t *testing.T) {
 	bp, sha := buildBundle(t)
-	for _, cloud := range []string{"gcp", "aws"} {
-		t.Setenv("IBROKER_CONFIG", writeConfig(t, cloud, bp, sha))
-		code, _, errs := exec("serve")
-		if code != 1 || !strings.Contains(errs, "cloud adapter not built yet") {
-			t.Fatalf("%s: code=%d err=%q", cloud, code, errs)
-		}
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "cloud adapter not built yet") {
+		t.Fatalf("aws: code=%d err=%q", code, errs)
+	}
+}
+
+func TestServeGCPNeedsGCPSection(t *testing.T) {
+	bp, sha := buildBundle(t)
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "gcp", bp, sha))
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "gcp.project") {
+		t.Fatalf("code=%d err=%q", code, errs)
 	}
 }
 
 func TestBuildHandlerLocalServesHealthz(t *testing.T) {
 	bp, sha := buildBundle(t)
 	cfgPath := writeConfig(t, "local", bp, sha)
-	h, err := buildHandler(cfgPath)
+	h, err := buildHandler(context.Background(), cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +144,7 @@ func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
 	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := buildHandler(p)
+	h, err := buildHandler(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +164,7 @@ func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
 
 func TestBuildHandlerExchangeModeWiresWebhooks(t *testing.T) {
 	bp, sha := buildBundle(t)
-	h, err := buildHandler(writeConfig(t, "local", bp, sha))
+	h, err := buildHandler(context.Background(), writeConfig(t, "local", bp, sha))
 	if err != nil {
 		t.Fatal(err)
 	}

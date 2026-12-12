@@ -27,6 +27,16 @@ type Config struct {
 	OIDCIssuer        string        `yaml:"oidc_issuer"`
 	JWKSURL           string        `yaml:"jwks_url"`
 	DepsAuthorUserIDs []int64       `yaml:"deps_author_user_ids"`
+	GCP               GCPConfig     `yaml:"gcp"`
+}
+
+// GCPConfig places the GCP adapters; ibroker serve checks it when cloud is gcp.
+type GCPConfig struct {
+	Project string `yaml:"project"`
+	// KeyRing is the full path projects/P/locations/L/keyRings/R.
+	KeyRing         string `yaml:"key_ring"`
+	FirestorePrefix string `yaml:"firestore_prefix"`
+	LogName         string `yaml:"log_name"`
 }
 
 type OwnerConfig struct {
