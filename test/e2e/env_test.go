@@ -55,6 +55,7 @@ const (
 	repoNew  = int64(5000001) // empty repository
 	repoFull = int64(5000002) // repository that already has commits
 	repoFor  = int64(4000001) // belongs to another owner
+	repoMan  = int64(2000004) // leniva-ab/platform-manifest
 
 	wfRelease = "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
 	wfOnboard = "leniva-ab/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main"
@@ -114,6 +115,16 @@ func buildBundle(t testing.TB) (string, string) {
 type faults struct {
 	kms, store atomic.Bool
 	skew       atomic.Int64 // added to the clock the onboarding state expiry sees
+
+	mu      sync.Mutex
+	written []string // every value the broker handed to the store, for the A-13 sweep
+}
+
+func (f *faults) record(v any) {
+	b, _ := json.Marshal(v)
+	f.mu.Lock()
+	f.written = append(f.written, string(b))
+	f.mu.Unlock()
 }
 
 var errDown = fmt.Errorf("%w: injected", core.ErrUnavailable)
@@ -135,7 +146,18 @@ type flakyStore struct {
 	f *faults
 }
 
+func (s flakyStore) PutRegistration(ctx context.Context, reg core.Registration) error {
+	s.f.record(reg)
+	return s.StateStore.PutRegistration(ctx, reg)
+}
+
+func (s flakyStore) PutOnboardingState(ctx context.Context, st core.OnboardingState) error {
+	s.f.record(st)
+	return s.StateStore.PutOnboardingState(ctx, st)
+}
+
 func (s flakyStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
+	s.f.record([]any{kind, key, exp})
 	if s.f.store.Load() {
 		return false, errDown
 	}
@@ -145,7 +167,9 @@ func (s flakyStore) Reserve(ctx context.Context, kind, key string, exp time.Time
 func (s flakyStore) skewed(now time.Time) time.Time { return now.Add(time.Duration(s.f.skew.Load())) }
 
 func (s flakyStore) ConsumeOnboardingState(ctx context.Context, st string, now time.Time) (core.OnboardingState, bool, error) {
-	return s.StateStore.ConsumeOnboardingState(ctx, st, s.skewed(now))
+	got, ok, err := s.StateStore.ConsumeOnboardingState(ctx, st, s.skewed(now))
+	s.f.record([]any{"consume", st, got})
+	return got, ok, err
 }
 
 func (s flakyStore) PeekOnboardingState(ctx context.Context, st string, now time.Time) (core.OnboardingState, bool, error) {
@@ -161,26 +185,27 @@ type opts struct {
 // env is one scenario: fresh adapters, a fresh recorder and a cold installation cache, because
 // the flows in docs/flows assume both. Exchange and onboarding handlers share the adapters.
 type env struct {
-	t        *testing.T
-	rec      *trace.Recorder
-	gh       *fakegh.Server
-	iss      *oidc.Issuer
-	custody  *custodyfake.Custody
-	store    *storemem.Store
-	secrets  *secretsmem.Secrets
-	audit    *auditmem.Audit
-	f        *faults
-	cfg      *config.Config
-	bundle   *policy.Bundle
-	exch     *httptest.Server
-	onb      *httptest.Server
-	appIDs   map[string]int64
-	hookSec  map[string][]byte
-	slugs    map[string]string
-	nextApp  int64
-	mu       sync.Mutex
-	bodies   []respBody
-	oidcToks []string
+	t             *testing.T
+	rec           *trace.Recorder
+	gh            *fakegh.Server
+	iss           *oidc.Issuer
+	custody       *custodyfake.Custody
+	store         *storemem.Store
+	secrets       *secretsmem.Secrets
+	audit         *auditmem.Audit
+	f             *faults
+	cfg           *config.Config
+	bundle        *policy.Bundle
+	exch          *httptest.Server
+	onb           *httptest.Server
+	appIDs        map[string]int64
+	hookSec       map[string][]byte
+	slugs         map[string]string
+	clientSecrets [][]byte
+	nextApp       int64
+	mu            sync.Mutex
+	bodies        []respBody
+	oidcToks      []string
 }
 
 var (
@@ -248,6 +273,7 @@ func newEnv(t *testing.T, o opts) *env {
 		{ID: repoOrg, OwnerID: ownerID, Name: "org-config", FullName: "leniva-ab/org-config"},
 		{ID: repoNew, OwnerID: ownerID, Name: "new-repo", FullName: "leniva-ab/new-repo"},
 		{ID: repoFull, OwnerID: ownerID, Name: "old-repo", FullName: "leniva-ab/old-repo"},
+		{ID: repoMan, OwnerID: ownerID, Name: "platform-manifest", FullName: "leniva-ab/platform-manifest"},
 		{ID: repoFor, OwnerID: otherOwner, Name: "secret-repo", FullName: "other-org/secret-repo"},
 	}
 	if o.renamedA {
@@ -412,11 +438,15 @@ func (e *env) exchangeClaims(base, over map[string]any, role string, repos []str
 func (e *env) conversion(role string) core.Conversion {
 	_, pemBytes := sharedKey(e.t)
 	manifest := e.bundle.Manifests[role]
-	return core.Conversion{
+	c := core.Conversion{
 		AppID: e.appIDs[role], OwnerID: ownerID, OwnerLogin: "leniva-ab", Slug: e.slugs[role], ClientID: "Iv1." + randHex(6),
 		PEM: append([]byte(nil), pemBytes...), WebhookSecret: []byte(randHex(24)), ClientSecret: []byte(randHex(20)),
 		Permissions: manifest.DefaultPermissions, Events: manifest.DefaultEvents,
 	}
+	e.mu.Lock()
+	e.clientSecrets = append(e.clientSecrets, c.ClientSecret)
+	e.mu.Unlock()
+	return c
 }
 
 // onboard runs the real onboarding HTTP flow for role: start, page, callback with a fake code.

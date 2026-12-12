@@ -1,3 +1,5 @@
+SHELL := bash
+.SHELLFLAGS := -eu -o pipefail -c
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 

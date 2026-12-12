@@ -26,3 +26,24 @@ not json
 		t.Fatal("verdict")
 	}
 }
+
+func TestMissing(t *testing.T) {
+	var res []result
+	for _, id := range expected() {
+		res = append(res, result{TestID: id, Result: "pass"})
+	}
+	if len(res) != 32+5+7+5 {
+		t.Fatalf("%d expected ids", len(res))
+	}
+	if m := missing(res); len(m) != 0 {
+		t.Fatalf("missing %v", m)
+	}
+	if m := missing(res[1:]); len(m) != 1 || m[0] != "identity-broker/A-01" {
+		t.Fatalf("missing %v", m)
+	}
+	for _, id := range expected() {
+		if id == "identity-broker/A-22" {
+			t.Fatal("A-22 must not be expected")
+		}
+	}
+}

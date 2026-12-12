@@ -100,11 +100,50 @@ func main() {
 			fmt.Fprintln(os.Stderr, "FAIL", r.TestID)
 		}
 	}
+	if m := missing(res); len(m) > 0 {
+		fmt.Fprintln(os.Stderr, "missing contract tests:", strings.Join(m, " "))
+		os.Exit(1)
+	}
 	if err := verdict(len(res), failed); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	fmt.Printf("%d contract tests passed, results in %s\n", len(res), *outPath)
+}
+
+// expected lists every contract test the suite must report: A-01..A-33 without A-22 (real
+// end-to-end only), the main flows and every drill scene.
+func expected() []string {
+	var ids []string
+	for i := 1; i <= 33; i++ {
+		if i != 22 {
+			ids = append(ids, fmt.Sprintf("%s/A-%02d", repoName, i))
+		}
+	}
+	for _, f := range []string{"exchange", "deps", "deploy", "onboarding", "bundle"} {
+		ids = append(ids, repoName+"/flow-"+f)
+	}
+	for i := 1; i <= 7; i++ {
+		ids = append(ids, fmt.Sprintf("%s/flow-tokdrills-scene-%d", repoName, i))
+	}
+	for i := 1; i <= 5; i++ {
+		ids = append(ids, fmt.Sprintf("%s/flow-hookdrills-scene-%d", repoName, i))
+	}
+	return ids
+}
+
+func missing(res []result) []string {
+	seen := map[string]bool{}
+	for _, r := range res {
+		seen[r.TestID] = true
+	}
+	var out []string
+	for _, id := range expected() {
+		if !seen[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func verdict(total, failed int) error {

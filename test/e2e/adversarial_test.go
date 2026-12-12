@@ -124,6 +124,20 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		}
 		e.wantDeny(e.exchangeClaims(releaseClaims(), map[string]any{"job_workflow_ref": nil}, "release", nil, nil), 403, "NO_MATCHING_RULE")
 		e.noTokens()
+
+		// The reporter rule pins the workflow commit.
+		reporter := map[string]any{
+			"repository": "leniva-ab/service-a", "repository_id": "3000001", "ref": "refs/heads/main", "ref_protected": "true",
+			"event_name": "push", "job_workflow_ref": "leniva-ab/shared-workflows/.github/workflows/report.yml@refs/heads/main",
+		}
+		bad := e.exchangeClaims(reporter, map[string]any{"job_workflow_sha": strings.Repeat("c", 40)}, "reporter", nil, nil)
+		e.wantDeny(bad, 403, "NO_MATCHING_RULE")
+		if rec, _ := e.auditByID(bad.auditID); rec.Matcher != "job_workflow_sha" {
+			t.Fatalf("audit matcher %q, want job_workflow_sha", rec.Matcher)
+		}
+		e.wantDeny(e.exchangeClaims(reporter, map[string]any{"job_workflow_sha": nil}, "reporter", nil, nil), 403, "NO_MATCHING_RULE")
+		e.noTokens()
+		e.wantOK(e.exchangeClaims(reporter, map[string]any{"job_workflow_sha": strings.Repeat("a", 40)}, "reporter", nil, nil))
 	})
 
 	t.Run("A-07", func(t *testing.T) {
@@ -317,19 +331,23 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		}
 		bp, _ := buildBundle(t)
 		raw, _ := os.ReadFile(bp)
-		// A rule above its manifest is refused at build time and at start, even under a matching pin.
+		// Reader's cases only request contents:read, so adding administration:read to the rule
+		// breaks nothing but the manifest ceiling.
 		edit := func(s string) string {
-			return strings.Replace(s, "permissions: { contents: write }", "permissions: { administration: write }", 1)
+			return strings.Replace(s, "permissions: { contents: read, metadata: read }", "permissions: { contents: read, metadata: read, administration: read }", 1)
 		}
 		dir := t.TempDir()
 		copyDir(t, policyDir(), dir)
-		p := filepath.Join(dir, "policies", "release.yaml")
+		p := filepath.Join(dir, "policies", "reader.yaml")
 		b, _ := os.ReadFile(p)
-		_ = os.WriteFile(p, []byte(edit(string(b))), 0o644)
-		if _, err := policy.BuildArchive(dir, &bytes.Buffer{}); err == nil {
-			t.Fatal("bundle with a rule above its manifest was built")
+		if edit(string(b)) == string(b) {
+			t.Fatal("edit did not change the rule")
 		}
-		e.startRefused(t, raw, "policies/release.yaml", edit)
+		_ = os.WriteFile(p, []byte(edit(string(b))), 0o644)
+		if _, err := policy.BuildArchive(dir, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "exceeds the app manifest") {
+			t.Fatalf("build: want the manifest ceiling error, got %v", err)
+		}
+		e.startRefused(t, raw, "exceeds the app manifest", edits{"policies/reader.yaml": edit})
 	})
 
 	t.Run("A-20", func(t *testing.T) { runTok(t, fl, 3) })
@@ -494,18 +512,23 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 	t.Run("A-31", func(t *testing.T) {
 		bp, _ := buildBundle(t)
 		raw, _ := os.ReadFile(bp)
+		// The release cases carry the workflow ref too, so they change with the rule and only
+		// the trusted-repository guard can refuse the bundle.
 		edit := func(s string) string {
 			return strings.ReplaceAll(s, "leniva-ab/shared-workflows/", "leniva-ab/evil-workflows/")
 		}
 		dir := t.TempDir()
 		copyDir(t, policyDir(), dir)
-		p := filepath.Join(dir, "policies", "release.yaml")
-		b, _ := os.ReadFile(p)
-		_ = os.WriteFile(p, []byte(edit(string(b))), 0o644)
-		if _, err := policy.BuildArchive(dir, &bytes.Buffer{}); err == nil {
-			t.Fatal("bundle with a workflow outside the trusted repositories was built")
+		for _, f := range []string{"policies/release.yaml", "tests/release/cases.yaml"} {
+			p := filepath.Join(dir, f)
+			b, _ := os.ReadFile(p)
+			_ = os.WriteFile(p, []byte(edit(string(b))), 0o644)
 		}
-		newEnv(t, opts{}).startRefused(t, raw, "policies/release.yaml", edit)
+		const guard = "is not in a trusted workflow repository"
+		if _, err := policy.BuildArchive(dir, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), guard) {
+			t.Fatalf("build: want the trusted-repository error, got %v", err)
+		}
+		newEnv(t, opts{}).startRefused(t, raw, guard, edits{"policies/release.yaml": edit, "tests/release/cases.yaml": edit})
 	})
 
 	t.Run("A-32", func(t *testing.T) {
@@ -549,11 +572,16 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 	t.Run("A-13", func(t *testing.T) { sweep(t) })
 }
 
-// startRefused applies edit to one file of the bundle archive, re-pins the result and checks
-// that the broker refuses to load it.
-func (e *env) startRefused(t *testing.T, archive []byte, name string, edit func(string) string) {
+type edits map[string]func(string) string
+
+// startRefused applies edits to the bundle archive, re-pins the result and checks that the
+// broker refuses to load it with an error naming the guard.
+func (e *env) startRefused(t *testing.T, archive []byte, guard string, ed edits) {
 	t.Helper()
-	tampered, sha := tamper(t, archive, name, edit)
+	tampered, sha := archive, ""
+	for name, f := range ed {
+		tampered, sha = tamper(t, tampered, name, f)
+	}
 	p := filepath.Join(t.TempDir(), "bundle.tar.gz")
 	if err := os.WriteFile(p, tampered, 0o600); err != nil {
 		t.Fatal(err)
@@ -561,8 +589,8 @@ func (e *env) startRefused(t *testing.T, archive []byte, name string, edit func(
 	cfg := *e.cfg
 	cfg.Owners = append([]config.OwnerConfig(nil), cfg.Owners...)
 	cfg.Owners[0].BundlePath, cfg.Owners[0].BundleSHA256 = p, sha
-	if _, err := app.LoadBundles(&cfg); err == nil {
-		t.Fatal("broker started on an invalid bundle")
+	if _, err := app.LoadBundles(&cfg); err == nil || !strings.Contains(err.Error(), guard) {
+		t.Fatalf("start: want an error naming %q, got %v", guard, err)
 	}
 }
 
@@ -573,7 +601,16 @@ func sweep(t *testing.T) {
 	allMu.Unlock()
 	_, keyPEM := sharedKey(t)
 	needles := map[string]bool{"PRIVATE KEY": true, string(keyPEM[:40]): true, "BEGIN RSA": true}
-	var toks, hooks, recs, bodies int
+	// The base64 body of the key, as raw lines and in one piece.
+	var body []string
+	for _, l := range strings.Split(strings.TrimSpace(string(keyPEM)), "\n") {
+		if !strings.HasPrefix(l, "-----") {
+			body = append(body, l)
+			needles[l] = true
+		}
+	}
+	needles[strings.Join(body, "")] = true
+	var toks, hooks, recs, bodies, stores int
 	var surfaces []struct{ name, text string }
 	for _, e := range envs {
 		for _, tok := range e.gh.IssuedTokens() {
@@ -592,6 +629,15 @@ func sweep(t *testing.T) {
 			}
 		}
 		e.mu.Unlock()
+		for _, c := range e.clientSecrets {
+			needles[string(c)] = true
+		}
+		e.f.mu.Lock()
+		for _, w := range e.f.written {
+			surfaces = append(surfaces, struct{ name, text string }{"store write", w})
+			stores++
+		}
+		e.f.mu.Unlock()
 		for _, s := range e.hookSec {
 			needles[string(s)] = true
 			hooks++
@@ -604,8 +650,8 @@ func sweep(t *testing.T) {
 		b, _ := json.Marshal(e.rec.Events())
 		surfaces = append(surfaces, struct{ name, text string }{"trace events", string(b)})
 	}
-	if toks == 0 || hooks == 0 || recs == 0 || bodies == 0 {
-		t.Fatalf("sweep is vacuous: %d tokens, %d webhook secrets, %d audit records, %d bodies", toks, hooks, recs, bodies)
+	if toks == 0 || hooks == 0 || recs == 0 || bodies == 0 || stores == 0 {
+		t.Fatalf("sweep is vacuous: %d tokens, %d webhook secrets, %d audit records, %d bodies, %d store writes", toks, hooks, recs, bodies, stores)
 	}
 	for _, s := range surfaces {
 		for n := range needles {
