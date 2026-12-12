@@ -451,6 +451,14 @@ func TestDepsNoAction(t *testing.T) {
 			*f = append((*f)[:1], core.PRFile{Filename: "package-lock.json", Status: "modified",
 				Patch: strings.ReplaceAll(lockOK, "registry.npmjs.org", "evil.example")})
 		}},
+		{name: "attacker package in a bumped lock entry", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
+			(*f)[0] = core.PRFile{Filename: "package.json", Status: "modified", Patch: npmOK}
+			*f = append((*f)[:1], core.PRFile{Filename: "package-lock.json", Status: "modified",
+				Patch: strings.ReplaceAll(lockOK, "left-pad/-/left-pad-1.2.4", "attacker-pkg/-/attacker-pkg-1.2.4")})
+		}},
+		{name: "go.mod patch omitted by github", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
+			(*f)[1].Patch = ""
+		}},
 		{name: "renamed lock file", check: "files", pr: func(_ *core.PullRequest, f *[]core.PRFile, _ *[]int64) {
 			(*f)[1].Status = "renamed"
 		}},
@@ -528,6 +536,18 @@ func TestDepsNoAction(t *testing.T) {
 				t.Fatal("an internal token outlived the handler")
 			}
 		})
+	}
+}
+
+func TestDepsNpmApproved(t *testing.T) {
+	f := newFx(t)
+	f.addPR(func(_ *core.PullRequest, files *[]core.PRFile, _ *[]int64) {
+		*files = []core.PRFile{{Filename: "package.json", Status: "modified", Patch: npmOK},
+			{Filename: "package-lock.json", Status: "modified", Patch: lockOK}}
+	})
+	f.send(opts{})
+	if o, c := f.lastOutcome(); o != "approved" {
+		t.Fatalf("outcome=%q check=%q", o, c)
 	}
 }
 

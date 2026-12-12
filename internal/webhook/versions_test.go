@@ -52,7 +52,7 @@ func TestVersions(t *testing.T) {
 
 const (
 	goSumOK = "@@ -1,2 +1,4 @@\n github.com/x/y v1.2.2 h1:abc=\n-github.com/x/y v1.2.3 h1:abc=\n-github.com/x/y v1.2.3/go.mod h1:abc=\n+github.com/x/y v1.2.4 h1:abc=\n+github.com/x/y v1.2.4/go.mod h1:abc=\n"
-	lockOK  = "@@ -1,2 +1,2 @@\n-      \"version\": \"1.2.3\",\n+      \"version\": \"1.2.4\",\n-      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.3.tgz\",\n+      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.4.tgz\",\n+      \"integrity\": \"sha512-abc+/def==\"\n"
+	lockOK  = "@@ -1,2 +1,2 @@\n     \"node_modules/left-pad\": {\n-      \"version\": \"1.2.3\",\n+      \"version\": \"1.2.4\",\n-      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.3.tgz\",\n+      \"resolved\": \"https://registry.npmjs.org/left-pad/-/left-pad-1.2.4.tgz\",\n+      \"integrity\": \"sha512-abc+/def==\"\n"
 )
 
 var npmOK = patch("@@ -3,7 +3,7 @@", "   \"dependencies\": {", "-    \"left-pad\": \"^1.2.3\",", "+    \"left-pad\": \"^1.2.4\",")
@@ -123,6 +123,19 @@ func TestParseBumps(t *testing.T) {
 		{name: "lock http", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "https://", "http://")}}},
 		{name: "lock other key", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: "+      \"hasInstallScript\": true"}}},
 		{name: "lock new package object", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: "+    \"node_modules/evil\": {"}}},
+		{name: "lock resolved of another package", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "left-pad/-/left-pad-1.2.4", "attacker-pkg/-/attacker-pkg-1.2.4")}}},
+		{name: "lock resolved of wrong version", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "left-pad-1.2.4.tgz", "left-pad-9.9.9.tgz")}}},
+		{name: "lock version of wrong value", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "+      \"version\": \"1.2.4\"", "+      \"version\": \"9.9.9\"")}}},
+		{name: "lock entry not bumped", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "node_modules/left-pad", "node_modules/other")}}},
+		{name: "lock entry key not visible", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "     \"node_modules/left-pad\": {\n", "")}}},
+		{name: "lock entry is the root package", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "node_modules/left-pad", "")}}},
+		{name: "lock nested entry", files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: strings.ReplaceAll(lockOK, "node_modules/left-pad", "node_modules/a/node_modules/left-pad")}},
+			want: []webhook.Bump{{Ecosystem: "npm", Package: "left-pad", From: "1.2.3", To: "1.2.4"}}},
+		{name: "lock scoped entry", files: []core.PRFile{{Filename: "package.json", Patch: patch("@@ -3,7 +3,7 @@", "   \"dependencies\": {", "-    \"@s/pkg\": \"1.2.3\",", "+    \"@s/pkg\": \"1.2.4\",")},
+			{Filename: "package-lock.json", Patch: strings.ReplaceAll(strings.ReplaceAll(lockOK, "node_modules/left-pad", "node_modules/@s/pkg"), "left-pad/-/left-pad", "@s/pkg/-/pkg")}},
+			want: []webhook.Bump{{Ecosystem: "npm", Package: "@s/pkg", From: "1.2.3", To: "1.2.4"}}},
+		{name: "manifest with empty patch", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "package.json"}}},
+		{name: "lock with empty patch", wantErr: true, files: []core.PRFile{{Filename: "go.mod", Patch: goMod}, {Filename: "go.sum"}}},
 		{name: "lock valid", files: []core.PRFile{{Filename: "package.json", Patch: npmOK}, {Filename: "package-lock.json", Patch: lockOK}},
 			want: []webhook.Bump{{Ecosystem: "npm", Package: "left-pad", From: "1.2.3", To: "1.2.4"}}},
 		{name: "overrides section", wantErr: true, files: []core.PRFile{{Filename: "package.json", Patch: patch(

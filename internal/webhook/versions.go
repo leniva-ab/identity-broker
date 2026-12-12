@@ -4,7 +4,6 @@ package webhook
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -74,11 +73,15 @@ func parseSemver(v string) ([3]uint64, bool) {
 func ParseBumps(files []core.PRFile) ([]Bump, error) {
 	var out []Bump
 	goDirs := map[string]map[string][]string{} // go.mod dir -> module -> old and new versions
-	npmDirs := map[string]bool{}
+	npmDirs := map[string][]Bump{}
 	var locks []core.PRFile
 	for _, f := range files {
 		if f.Status != "modified" {
 			return nil, fmt.Errorf("%s: status %q", f.Filename, f.Status)
+		}
+		// GitHub omits the patch of a large diff; an unseen change cannot be checked.
+		if f.Patch == "" {
+			return nil, fmt.Errorf("%s: no patch", f.Filename)
 		}
 		dir := path.Dir(f.Filename)
 		switch path.Base(f.Filename) {
@@ -100,7 +103,7 @@ func ParseBumps(files []core.PRFile) ([]Bump, error) {
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", f.Filename, err)
 			}
-			npmDirs[dir] = true
+			npmDirs[dir] = append(npmDirs[dir], bumps...)
 			out = append(out, bumps...)
 		default:
 			return nil, fmt.Errorf("%s is not a dependency file", f.Filename)
@@ -119,10 +122,11 @@ func ParseBumps(files []core.PRFile) ([]Bump, error) {
 			}
 			err = checkGoSum(f.Patch, mods)
 		} else {
-			if !npmDirs[dir] {
+			bumped, ok := npmDirs[dir]
+			if !ok {
 				return nil, fmt.Errorf("%s: no bumped package.json beside it", f.Filename)
 			}
-			err = checkPackageLock(f.Patch)
+			err = checkPackageLock(f.Patch, bumped)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Filename, err)
@@ -134,7 +138,7 @@ func ParseBumps(files []core.PRFile) ([]Bump, error) {
 var (
 	goSumRe     = regexp.MustCompile(`^(\S+) (v\S+?)(/go\.mod)? h1:[A-Za-z0-9+/]+={0,2}$`)
 	lockKeyRe   = regexp.MustCompile(`^\s*"(version|resolved|integrity)"\s*:\s*"([^"]*)"\s*,?\s*$`)
-	integrityRe = regexp.MustCompile(`^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}$`)
+	integrityRe = regexp.MustCompile(`^sha512-[A-Za-z0-9+/]+=*$`)
 )
 
 // checkGoSum allows only hashes of the bumped modules at their old or new version.
@@ -151,31 +155,76 @@ func checkGoSum(patch string, mods map[string][]string) error {
 	return nil
 }
 
-// checkPackageLock allows only version, resolved and integrity values, resolved from the npm registry.
-func checkPackageLock(patch string) error {
+// checkPackageLock allows only version, resolved and integrity lines, and only inside the
+// entry of a package bumped in the sibling package.json, with exact values for that bump.
+// The entry key must be visible in the patch's context lines.
+func checkPackageLock(patch string, bumps []Bump) error {
+	cur := ""
 	for _, line := range strings.Split(patch, "\n") {
-		if line == "" || (line[0] != '+' && line[0] != '-') {
+		if line == "" || strings.HasPrefix(line, `\`) {
 			continue
 		}
-		m := lockKeyRe.FindStringSubmatch(line[1:])
-		if m == nil {
-			return fmt.Errorf("unexpected package-lock.json change %q", strings.TrimSpace(line[1:]))
+		if strings.HasPrefix(line, "@@") {
+			cur = ""
+			continue
 		}
-		ok := false
+		kind, body := line[0], line[1:]
+		if kind == ' ' {
+			if o := npmOpenRe.FindStringSubmatch(body); o != nil {
+				cur = o[1]
+			} else if npmEndRe.MatchString(body) {
+				cur = ""
+			}
+			continue
+		}
+		if kind != '+' && kind != '-' {
+			return errors.New("malformed patch")
+		}
+		m := lockKeyRe.FindStringSubmatch(body)
+		if m == nil {
+			return fmt.Errorf("unexpected package-lock.json change %q", strings.TrimSpace(body))
+		}
+		name, ok := lockEntryName(cur)
+		if !ok {
+			return errors.New("package-lock.json: change outside a visible node_modules entry")
+		}
+		var versions []string
+		for _, b := range bumps {
+			if b.Package == name {
+				versions = append(versions, map[byte]string{'-': b.From, '+': b.To}[kind])
+			}
+		}
+		if len(versions) == 0 {
+			return fmt.Errorf("package-lock.json: %s is not a bumped package", name)
+		}
+		good := false
 		switch m[1] {
 		case "version":
-			ok = npmVerRe.MatchString(m[2])
+			good = slices.Contains(versions, m[2])
 		case "integrity":
-			ok = integrityRe.MatchString(m[2])
+			good = integrityRe.MatchString(m[2])
 		case "resolved":
-			u, err := url.Parse(m[2])
-			ok = err == nil && u.Scheme == "https" && u.Host == "registry.npmjs.org" && u.User == nil
+			for _, v := range versions {
+				base := name[strings.LastIndex(name, "/")+1:]
+				good = good || m[2] == "https://registry.npmjs.org/"+name+"/-/"+base+"-"+v+".tgz"
+			}
 		}
-		if !ok {
-			return fmt.Errorf("package-lock.json: bad %s value", m[1])
+		if !good {
+			return fmt.Errorf("package-lock.json: bad %s value for %s", m[1], name)
 		}
 	}
 	return nil
+}
+
+// lockEntryName returns the package name of a "node_modules/<name>" entry key, however deeply nested.
+func lockEntryName(key string) (string, bool) {
+	const marker = "node_modules/"
+	i := strings.LastIndex(key, marker)
+	if i < 0 || (i > 0 && key[i-1] != '/') {
+		return "", false
+	}
+	name := key[i+len(marker):]
+	return name, npmNameRe.MatchString(name)
 }
 
 type change struct{ from, to []string }
