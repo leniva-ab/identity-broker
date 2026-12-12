@@ -23,6 +23,7 @@ import (
 	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
 	"github.com/leniva-ab/identity-broker/internal/server"
 	storemem "github.com/leniva-ab/identity-broker/internal/store/memory"
+	"github.com/leniva-ab/identity-broker/internal/webhook"
 )
 
 func runServe(stderr io.Writer) int {
@@ -99,8 +100,12 @@ func buildHandler(cfgPath string) (http.Handler, error) {
 			Audit: au, SCM: scm, Secrets: secretsmem.NewSecrets(),
 		})
 	} else {
-		hs.Exchange = exchange.New(exchange.Deps{
+		svc := exchange.New(exchange.Deps{
 			Verifier: verifier, Bundles: bundles, Config: cfg, Custody: custody, Store: st, Audit: au, SCM: scm,
+		})
+		hs.Exchange = svc
+		hs.Webhooks = webhook.New(webhook.Deps{
+			Bundles: bundles, Config: cfg, Store: st, Audit: au, Secrets: secretsmem.NewSecrets(), SCM: scm, Minter: svc,
 		})
 	}
 	return server.New(cfg.Mode, hs), nil

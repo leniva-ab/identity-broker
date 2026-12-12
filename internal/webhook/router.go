@@ -1,0 +1,220 @@
+package webhook
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/leniva-ab/identity-broker/internal/config"
+	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/policy"
+)
+
+const (
+	deliveryTTL      = 7 * 24 * time.Hour
+	maxDeliveryIDLen = 128
+	signaturePrefix  = "sha256="
+)
+
+// Minter mints a short-lived installation token for one repository, for the broker's own jobs.
+type Minter interface {
+	MintInternal(ctx context.Context, ownerID int64, role string, repoIDs []int64, perms core.Permissions) (core.Token, error)
+}
+
+// SCM is what the webhook jobs need from GitHub.
+type SCM interface {
+	core.PRAPI
+	RevokeToken(ctx context.Context, token string) error
+}
+
+// Deps are the collaborators of a Router. Now and NewID default to the wall clock and random IDs.
+type Deps struct {
+	Bundles map[int64]*policy.Bundle
+	Config  *config.Config
+	Store   core.StateStore
+	Audit   core.AuditLog
+	Secrets core.SecretStore
+	SCM     SCM
+	Minter  Minter
+	Now     func() time.Time
+	NewID   func() string
+}
+
+// Router verifies webhooks and dispatches them by the role of the App that received them.
+type Router struct{ d Deps }
+
+// New returns a Router.
+func New(d Deps) *Router {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.NewID == nil {
+		d.NewID = randomID
+	}
+	return &Router{d: d}
+}
+
+func randomID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// event is the part of a webhook payload the router reads. It is a hint, never evidence.
+type event struct {
+	Action       string `json:"action"`
+	Installation struct {
+		Account struct {
+			ID int64 `json:"id"`
+		} `json:"account"`
+	} `json:"installation"`
+	Repository struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+	PullRequest struct {
+		Number int  `json:"number"`
+		Draft  bool `json:"draft"`
+		Head   struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	} `json:"pull_request"`
+}
+
+type delivery struct {
+	id, event string
+	reg       core.Registration
+	ev        event
+}
+
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		rt.reject(w, r.Context(), http.StatusMethodNotAllowed, core.ReasonBadRequest, "method")
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		rt.reject(w, r.Context(), http.StatusBadRequest, core.ReasonBadRequest, "body")
+		return
+	}
+	reg, stage := rt.verify(r, body)
+	if stage != "" {
+		rt.reject(w, r.Context(), http.StatusUnauthorized, core.ReasonWebhookSignatureInvalid, stage)
+		return
+	}
+
+	// GitHub does not retry on 200, so a verified webhook always gets one and the work finishes
+	// even if GitHub hangs up.
+	ctx := context.WithoutCancel(r.Context())
+	defer func() {
+		w.WriteHeader(http.StatusOK)
+	}()
+	d := delivery{id: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), reg: reg}
+	if d.id == "" || len(d.id) > maxDeliveryIDLen {
+		rt.record(ctx, d, "ignored", "delivery", nil)
+		return
+	}
+	fresh, err := rt.d.Store.Reserve(ctx, "delivery", d.id, rt.d.Now().Add(deliveryTTL))
+	if err != nil {
+		rt.record(ctx, d, "error", "dedupe", err)
+		return
+	}
+	if !fresh {
+		rt.record(ctx, d, "duplicate", "dedupe", nil)
+		return
+	}
+	if err := json.Unmarshal(body, &d.ev); err != nil {
+		rt.record(ctx, d, "ignored", "payload", nil)
+		return
+	}
+	if d.ev.Installation.Account.ID != reg.OwnerID {
+		rt.record(ctx, d, "ignored", "owner", nil)
+		return
+	}
+	switch reg.Role {
+	case "deps-approve":
+		rt.deps(ctx, d)
+	default:
+		// deploy-gate and org-admin handlers arrive with their own tasks.
+		rt.record(ctx, d, "ignored", "role", nil)
+	}
+}
+
+// verify returns the registration the signature belongs to, or the failed stage for the audit.
+func (rt *Router) verify(r *http.Request, body []byte) (core.Registration, string) {
+	appID, err := strconv.ParseInt(r.Header.Get("X-GitHub-Hook-Installation-Target-ID"), 10, 64)
+	if err != nil || appID <= 0 {
+		return core.Registration{}, "app_header"
+	}
+	reg, found, err := rt.d.Store.GetRegistrationByAppID(r.Context(), appID)
+	if err != nil || !found || reg.Status != "registered" {
+		return core.Registration{}, "registration"
+	}
+	secret, err := rt.d.Secrets.Get(r.Context(), config.SecretNameForKey(reg.KeyRef))
+	if err != nil || len(secret) == 0 {
+		return core.Registration{}, "secret"
+	}
+	sig := r.Header.Get("X-Hub-Signature-256")
+	got, err := hex.DecodeString(strings.TrimPrefix(sig, signaturePrefix))
+	if !strings.HasPrefix(sig, signaturePrefix) || err != nil {
+		return core.Registration{}, "signature"
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	if !hmac.Equal(got, mac.Sum(nil)) {
+		return core.Registration{}, "signature"
+	}
+	return reg, ""
+}
+
+// reject answers with the error envelope of SPEC §11.1. The stage stays in the audit record.
+func (rt *Router) reject(w http.ResponseWriter, ctx context.Context, status int, reason core.Reason, stage string) {
+	id := rt.d.NewID()
+	_ = rt.d.Audit.Write(context.WithoutCancel(ctx), core.AuditRecord{
+		ID: id, Time: rt.d.Now(), Kind: "webhook", Decision: "deny", Reason: string(reason),
+		Detail: map[string]any{"outcome": "rejected", "check": stage},
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(struct {
+		Reason  string `json:"reason"`
+		AuditID string `json:"audit_id"`
+	}{string(reason), id})
+}
+
+// record audits the outcome of a verified delivery. cause is kept out of the record: an API
+// error text may carry request details.
+func (rt *Router) record(ctx context.Context, d delivery, outcome, check string, cause error) {
+	detail := map[string]any{"outcome": outcome, "check": check, "delivery": d.id, "event": d.event, "action": d.ev.Action}
+	if d.ev.PullRequest.Number != 0 {
+		detail["pull_request"] = d.ev.PullRequest.Number
+	}
+	if cause != nil {
+		detail["error"] = true
+	}
+	decision := "none"
+	if outcome == "approved" {
+		decision = "allow"
+	}
+	rec := core.AuditRecord{
+		ID: rt.d.NewID(), Time: rt.d.Now(), Kind: "webhook", Decision: decision, Role: d.reg.Role,
+		OwnerID: d.reg.OwnerID, Detail: detail,
+	}
+	if d.ev.Repository.ID != 0 {
+		rec.RepositoryIDs = []int64{d.ev.Repository.ID}
+	}
+	if b := rt.d.Bundles[d.reg.OwnerID]; b != nil {
+		rec.BundleSHA = "sha256:" + b.SHA256
+	}
+	_ = rt.d.Audit.Write(ctx, rec)
+}

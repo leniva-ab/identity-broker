@@ -154,3 +154,17 @@ func TestBuildHandlerOnboardingModeWiresOnboarder(t *testing.T) {
 		t.Fatalf("tokens route in onboarding mode: %d", got)
 	}
 }
+
+func TestBuildHandlerExchangeModeWiresWebhooks(t *testing.T) {
+	bp, sha := buildBundle(t)
+	h, err := buildHandler(writeConfig(t, "local", bp, sha))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/webhooks/github", strings.NewReader(`{}`)))
+	// An unwired route answers 503; the router rejects an unsigned delivery with 401.
+	if w.Code != 401 || !strings.Contains(w.Body.String(), "WEBHOOK_SIGNATURE_INVALID") {
+		t.Fatalf("webhook route: %d %s", w.Code, w.Body.String())
+	}
+}

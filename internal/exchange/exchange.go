@@ -373,3 +373,86 @@ func claimSubset(c core.Claims) map[string]any {
 		"runner_environment": c.RunnerEnvironment, "jti": c.JTI,
 	}
 }
+
+// MintInternal mints a token for the broker's own webhook jobs: no OIDC and no rule, but the
+// same registration, installation, KMS-signed JWT and audit path as Exchange. The caller
+// revokes the token. It needs exactly one repository and permissions inside the role's manifest.
+func (s *Service) MintInternal(ctx context.Context, ownerID int64, role string, repoIDs []int64,
+	perms core.Permissions) (core.Token, error) {
+	if len(repoIDs) != 1 || len(perms) == 0 {
+		return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	bundle := s.d.Bundles[ownerID]
+	if s.d.Config == nil || bundle == nil {
+		return core.Token{}, core.Deny(403, core.ReasonOwnerNotTrusted)
+	}
+	if _, ok := s.d.Config.Owner(ownerID); !ok {
+		return core.Token{}, core.Deny(403, core.ReasonOwnerNotTrusted)
+	}
+	if s.d.Config.RoleDisabled(role) {
+		return core.Token{}, core.Deny(400, core.ReasonRoleDisabled)
+	}
+	manifest, ok := bundle.Manifests[role]
+	if !ok {
+		return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	for name, lvl := range perms {
+		have, known := manifest.DefaultPermissions[name]
+		if permLevel[lvl] == 0 || !known || permLevel[lvl] > permLevel[have] {
+			return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+		}
+	}
+
+	reg, found, err := s.d.Store.GetRegistration(ctx, ownerID, role)
+	if err != nil {
+		return core.Token{}, unavailable(err, core.ReasonStoreUnavailable)
+	}
+	if !found || reg.Status != "registered" {
+		return core.Token{}, core.Deny(403, core.ReasonNoMatchingRule)
+	}
+
+	now := s.d.Now()
+	var appJWT string
+	jwt := func() (string, *core.BrokerError) {
+		if appJWT != "" {
+			return appJWT, nil
+		}
+		j, err := core.BuildAppJWT(ctx, s.d.Custody, reg.KeyRef, reg.AppID, now)
+		if err != nil {
+			return "", unavailable(err, core.ReasonKMSUnavailable)
+		}
+		appJWT = j
+		return j, nil
+	}
+	entry, be := s.installation(ctx, ownerID, role, now, jwt)
+	if be != nil {
+		return core.Token{}, be
+	}
+	inInstall := false
+	for _, r := range entry.repos {
+		inInstall = inInstall || (r.ID == repoIDs[0] && r.OwnerID == ownerID)
+	}
+	if !inInstall {
+		return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	j, be := jwt()
+	if be != nil {
+		return core.Token{}, be
+	}
+	tok, err := s.d.SCM.MintToken(ctx, j, entry.installationID, repoIDs, perms)
+	if err != nil {
+		return core.Token{}, unavailable(err, core.ReasonSCMUnavailable)
+	}
+
+	sum := sha256.Sum256([]byte(tok.Value))
+	rec := core.AuditRecord{
+		ID: s.d.NewID(), Time: now, Kind: "token", Decision: "allow", Role: role, OwnerID: ownerID,
+		RepositoryIDs: slices.Clone(repoIDs), Permissions: perms, BundleSHA: "sha256:" + bundle.SHA256,
+		TokenSHA256: hex.EncodeToString(sum[:]), Detail: map[string]any{"source": "webhook"},
+	}
+	if err := s.d.Audit.Write(ctx, rec); err != nil {
+		_ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), tok.Value)
+		return core.Token{}, core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
+	}
+	return tok, nil
+}
