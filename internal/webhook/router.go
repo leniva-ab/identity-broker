@@ -22,6 +22,8 @@ const (
 	deliveryTTL      = 7 * 24 * time.Hour
 	maxDeliveryIDLen = 128
 	signaturePrefix  = "sha256="
+	// workTimeout bounds the work of one delivery, which runs detached from the request.
+	workTimeout = 60 * time.Second
 )
 
 // Minter mints a short-lived installation token for one repository, for the broker's own jobs.
@@ -131,7 +133,8 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// GitHub does not retry on 200, so a verified webhook always gets one and the work finishes
 	// even if GitHub hangs up.
-	ctx := context.WithoutCancel(r.Context())
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), workTimeout)
+	defer cancel()
 	defer func() {
 		w.WriteHeader(http.StatusOK)
 	}()

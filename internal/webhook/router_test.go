@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/config"
@@ -68,6 +69,22 @@ type fx struct {
 	rt     *webhook.Router
 	svc    *exchange.Service
 	seq    int
+	// workDeadline is the deadline of the context the delivery work ran under.
+	workDeadline    time.Time
+	workHasDeadline bool
+}
+
+// ctxStore records the context of the dedupe reservation, which runs in the background work.
+type ctxStore struct {
+	core.StateStore
+	f *fx
+}
+
+func (c ctxStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
+	if kind == "delivery" {
+		c.f.workDeadline, c.f.workHasDeadline = ctx.Deadline()
+	}
+	return c.StateStore.Reserve(ctx, kind, key, exp)
 }
 
 func newFx(t *testing.T) *fx {
@@ -113,7 +130,7 @@ func newFx(t *testing.T) *fx {
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Custody: kc, Store: f.st, Audit: f.au, SCM: scm,
 	})
 	f.rt = webhook.New(webhook.Deps{
-		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: f.st, Audit: f.au,
+		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: ctxStore{f.st, f}, Audit: f.au,
 		Secrets: secrets, SCM: scm, Minter: f.svc,
 	})
 	return f
@@ -312,6 +329,21 @@ func TestSignature(t *testing.T) {
 			t.Fatalf("status=%d", w.Code)
 		}
 	})
+}
+
+func TestVerifiedWorkRunsUnderADeadline(t *testing.T) {
+	f := newFx(t)
+	f.addPR(nil)
+	before := time.Now()
+	if w := f.send(opts{}); w.Code != 200 {
+		t.Fatalf("status=%d", w.Code)
+	}
+	if !f.workHasDeadline {
+		t.Fatal("background work has no deadline")
+	}
+	if d := f.workDeadline.Sub(before); d <= 0 || d > 61*time.Second {
+		t.Fatalf("deadline in %v, want within 60s", d)
+	}
 }
 
 func TestDedupe(t *testing.T) {

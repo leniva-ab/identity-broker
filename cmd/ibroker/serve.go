@@ -71,8 +71,9 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 	}
 	ad.Verifier = idgithub.NewVerifier(idgithub.VerifierOptions{
 		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
+		HTTPClient: app.HTTPClient(app.DefaultHTTPTimeout),
 	})
-	ad.SCM = scmgithub.New(cfg.GitHubAPI, nil)
+	ad.SCM = scmgithub.New(cfg.GitHubAPI, app.HTTPClient(app.DefaultHTTPTimeout))
 	return app.Build(cfg, bundles, ad, version), nil
 }
 
