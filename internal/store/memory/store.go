@@ -3,6 +3,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -14,11 +15,6 @@ type regKey struct {
 	role  string
 }
 
-type regEntry struct {
-	reg core.Registration
-	seq uint64
-}
-
 type reserveKey struct{ kind, key string }
 
 // Store implements core.StateStore.
@@ -26,9 +22,9 @@ type Store struct {
 	now func() time.Time
 
 	mu       sync.Mutex
-	seq      uint64
 	reserved map[reserveKey]time.Time
-	regs     map[regKey]regEntry
+	regs     map[regKey]core.Registration
+	byApp    map[int64]regKey
 	states   map[string]core.OnboardingState
 }
 
@@ -42,7 +38,8 @@ func NewStoreWithClock(now func() time.Time) *Store {
 	return &Store{
 		now:      now,
 		reserved: map[reserveKey]time.Time{},
-		regs:     map[regKey]regEntry{},
+		regs:     map[regKey]core.Registration{},
+		byApp:    map[int64]regKey{},
 		states:   map[string]core.OnboardingState{},
 	}
 }
@@ -61,29 +58,33 @@ func (s *Store) Reserve(_ context.Context, kind, key string, expiresAt time.Time
 func (s *Store) PutRegistration(_ context.Context, r core.Registration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.seq++
-	s.regs[regKey{r.OwnerID, r.Role}] = regEntry{reg: r, seq: s.seq}
+	k := regKey{r.OwnerID, r.Role}
+	if owner, ok := s.byApp[r.AppID]; ok && owner != k {
+		return fmt.Errorf("app id %d already registered under another owner or role", r.AppID)
+	}
+	if old, ok := s.regs[k]; ok {
+		delete(s.byApp, old.AppID)
+	}
+	s.regs[k] = r
+	s.byApp[r.AppID] = k
 	return nil
 }
 
 func (s *Store) GetRegistration(_ context.Context, ownerID int64, role string) (core.Registration, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.regs[regKey{ownerID, role}]
-	return e.reg, ok, nil
+	r, ok := s.regs[regKey{ownerID, role}]
+	return r, ok, nil
 }
 
 func (s *Store) GetRegistrationByAppID(_ context.Context, appID int64) (core.Registration, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var best regEntry
-	found := false
-	for _, e := range s.regs {
-		if e.reg.AppID == appID && (!found || e.seq > best.seq) {
-			best, found = e, true
-		}
+	k, ok := s.byApp[appID]
+	if !ok {
+		return core.Registration{}, false, nil
 	}
-	return best.reg, found, nil
+	return s.regs[k], true, nil
 }
 
 func (s *Store) PutOnboardingState(_ context.Context, st core.OnboardingState) error {

@@ -164,6 +164,45 @@ func RunStateStore(t *testing.T, newStore func(t *testing.T) (core.StateStore, *
 		}
 	})
 
+	t.Run("app id belongs to one owner and role", func(t *testing.T) {
+		s, _ := newStore(t)
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 10}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 2, Role: "a", AppID: 10}); err == nil {
+			t.Fatal("duplicate app id under another owner must fail")
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "b", AppID: 10}); err == nil {
+			t.Fatal("duplicate app id under another role must fail")
+		}
+		if got, ok, _ := s.GetRegistrationByAppID(ctx, 10); !ok || got.OwnerID != 1 || got.Role != "a" {
+			t.Fatalf("original registration disturbed: %+v ok=%v", got, ok)
+		}
+		if _, ok, _ := s.GetRegistration(ctx, 2, "a"); ok {
+			t.Fatal("rejected put must not store anything")
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 10, Status: "registered"}); err != nil {
+			t.Fatalf("re-put of the same key and app id: %v", err)
+		}
+	})
+
+	t.Run("rotation frees the old app id", func(t *testing.T) {
+		s, _ := newStore(t)
+		_ = s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 10})
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 11}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 2, Role: "b", AppID: 10}); err != nil {
+			t.Fatalf("reuse of freed app id: %v", err)
+		}
+		if got, ok, _ := s.GetRegistrationByAppID(ctx, 10); !ok || got.OwnerID != 2 {
+			t.Fatalf("app id 10: %+v ok=%v", got, ok)
+		}
+		if got, ok, _ := s.GetRegistrationByAppID(ctx, 11); !ok || got.OwnerID != 1 {
+			t.Fatalf("app id 11: %+v ok=%v", got, ok)
+		}
+	})
+
 	t.Run("registration result is a copy", func(t *testing.T) {
 		s, _ := newStore(t)
 		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "r", AppID: 5, Slug: "orig"}); err != nil {
@@ -200,7 +239,7 @@ func RunStateStore(t *testing.T, newStore func(t *testing.T) (core.StateStore, *
 		}
 	})
 
-	t.Run("expired onboarding state", func(t *testing.T) {
+	t.Run("consume removes state even when expired", func(t *testing.T) {
 		s, clk := newStore(t)
 		now := baseTime(clk)
 		st := core.OnboardingState{State: "old", OwnerID: 7, ExpiresAt: now.Add(time.Minute)}
