@@ -66,3 +66,6 @@ func (e *BrokerError) Error() string {
 }
 
 func (e *BrokerError) Unwrap() error { return e.Err }
+
+// ErrNotFound is wrapped by adapters when a named item does not exist.
+var ErrNotFound = errors.New("not found")
