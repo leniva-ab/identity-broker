@@ -278,3 +278,28 @@ func TestLoadArchiveFailingCase(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestLoadArchiveHugeDeclaredSize(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	if err := tw.WriteHeader(&tar.Header{Name: "tests/huge.yaml", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	_, err := LoadArchive(bytes.NewReader(buf.Bytes()), hex.EncodeToString(sum[:]))
+	if err == nil || !strings.Contains(err.Error(), "10 MiB") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestBuildValidatesWalkedBytes(t *testing.T) {
+	dir := copyDir(t, validDir)
+	write(t, dir, "tests/big.yaml", strings.Repeat("#", 11<<20))
+	if _, err := BuildArchive(dir, io.Discard); err == nil || !strings.Contains(err.Error(), "10 MiB") {
+		t.Fatalf("err = %v", err)
+	}
+}

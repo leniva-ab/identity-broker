@@ -55,7 +55,17 @@ func BuildArchive(dir string, w io.Writer) (string, error) {
 			return "", err
 		}
 	}
-	b, err := LoadDir(dir)
+	var total int
+	mem := fstest.MapFS{}
+	for n, d := range files {
+		total += len(d)
+		mem[n] = &fstest.MapFile{Data: d, Mode: 0o644}
+	}
+	if total > maxBundleBytes {
+		return "", errors.New("bundle content exceeds 10 MiB")
+	}
+	// Validate the exact bytes that are archived, not a second read of the disk.
+	b, err := LoadFS(mem)
 	if err != nil {
 		return "", err
 	}
@@ -153,6 +163,7 @@ func LoadArchive(r io.Reader, wantSHA256 string) (*Bundle, error) {
 	}
 	tr := tar.NewReader(&capReader{r: zr, left: maxBundleBytes})
 	files := fstest.MapFS{}
+	left := int64(maxBundleBytes)
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -170,9 +181,21 @@ func LoadArchive(r io.Reader, wantSHA256 string) (*Bundle, error) {
 		if _, dup := files[h.Name]; dup {
 			return nil, fmt.Errorf("bundle entry %q is duplicated", h.Name)
 		}
-		data, err := io.ReadAll(tr)
+		for k := range h.PAXRecords {
+			if strings.HasPrefix(k, "GNU.sparse") {
+				return nil, fmt.Errorf("bundle entry %q is sparse", h.Name)
+			}
+		}
+		if h.Size < 0 || h.Size > left {
+			return nil, errors.New("bundle exceeds 10 MiB uncompressed")
+		}
+		left -= h.Size
+		data, err := io.ReadAll(io.LimitReader(tr, h.Size))
 		if err != nil {
 			return nil, fmt.Errorf("bundle: %w", err)
+		}
+		if int64(len(data)) != h.Size {
+			return nil, fmt.Errorf("bundle entry %q is truncated", h.Name)
 		}
 		files[h.Name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/policy"
@@ -44,16 +46,12 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 	dir := args[1]
 	switch args[0] {
 	case "bundle":
-		f, err := os.OpenFile(args[2], os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+		var buf bytes.Buffer
+		sha, err := policy.BuildArchive(dir, &buf)
 		if err != nil {
 			return fail(err)
 		}
-		sha, err := policy.BuildArchive(dir, f)
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			os.Remove(args[2])
+		if err := writeAtomic(args[2], buf.Bytes()); err != nil {
 			return fail(err)
 		}
 		fmt.Fprintf(stdout, "sha256:%s\n", sha)
@@ -91,6 +89,25 @@ func runPolicy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, b.Explain(claims, args[2], time.Now()))
 	}
 	return 0
+}
+
+func writeAtomic(target string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(target), ".ibroker-bundle-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o644)
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), target)
 }
 
 func main() {

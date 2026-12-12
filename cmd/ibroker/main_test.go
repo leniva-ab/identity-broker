@@ -88,7 +88,14 @@ func TestPolicyTestReportsFailingCase(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "FAIL reader: self-hosted runner is denied") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
-	if code, _, _ := exec("policy", "bundle", dir, filepath.Join(dir, "x.tar.gz")); code != 1 {
+	keep := filepath.Join(t.TempDir(), "keep.tar.gz")
+	if err := os.WriteFile(keep, []byte("good bundle"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := exec("policy", "bundle", dir, keep); code != 1 {
 		t.Fatalf("bundle with failing case: %d", code)
+	}
+	if got, _ := os.ReadFile(keep); string(got) != "good bundle" {
+		t.Fatalf("existing output changed: %q", got)
 	}
 }
