@@ -1,0 +1,156 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+const base = `
+cloud: gcp
+mode: exchange
+audience: ibroker
+public_url: https://broker.example.com
+disabled_roles: [org-admin]
+deps_author_user_ids: [49699333]
+owners:
+  - owner_id: 42
+    login: acme
+    kind: organization
+    policy_repository_id: 7
+    bundle_path: /bundles/acme
+    bundle_sha256: ` + sha + `
+    onboarding:
+      workflow_ref: acme/policy/.github/workflows/onboard.yml@refs/heads/main
+      environment: onboarding
+`
+
+func write(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoad(t *testing.T) {
+	c, err := Load(write(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GitHubAPI != "https://api.github.com" || c.GitHubWeb != "https://github.com" {
+		t.Errorf("defaults: %q %q", c.GitHubAPI, c.GitHubWeb)
+	}
+	if c.OIDCIssuer != "https://token.actions.githubusercontent.com" {
+		t.Errorf("issuer %q", c.OIDCIssuer)
+	}
+	if c.JWKSURL != "https://token.actions.githubusercontent.com/.well-known/jwks" {
+		t.Errorf("jwks %q", c.JWKSURL)
+	}
+	if len(c.DepsAuthorUserIDs) != 1 || c.DepsAuthorUserIDs[0] != 49699333 {
+		t.Errorf("deps ids %v", c.DepsAuthorUserIDs)
+	}
+	if !c.RoleDisabled("org-admin") || c.RoleDisabled("release") {
+		t.Error("RoleDisabled")
+	}
+	o, ok := c.Owner(42)
+	if !ok || o.Login != "acme" || o.Onboarding.Environment != "onboarding" {
+		t.Errorf("owner %+v %v", o, ok)
+	}
+	if _, ok := c.Owner(43); ok {
+		t.Error("unexpected owner")
+	}
+}
+
+func TestJWKSDefaultFollowsIssuer(t *testing.T) {
+	c, err := Load(write(t, base+"oidc_issuer: https://issuer.example.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.JWKSURL != "https://issuer.example.com/.well-known/jwks" {
+		t.Errorf("jwks %q", c.JWKSURL)
+	}
+}
+
+func TestLoadLocalAllowsHTTPLoopback(t *testing.T) {
+	body := strings.Replace(base, "cloud: gcp", "cloud: local", 1) +
+		"github_api: http://127.0.0.1:9000\ngithub_web: http://localhost:9001\n"
+	body = strings.Replace(body, "https://broker.example.com", "http://localhost:8080", 1)
+	if _, err := Load(write(t, body)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadRejects(t *testing.T) {
+	owner2 := `  - owner_id: 42
+    login: other
+    kind: user
+    policy_repository_id: 8
+    bundle_path: /b
+    bundle_sha256: ` + sha + `
+    onboarding: {workflow_ref: w, actor_id: 1}
+`
+	cases := map[string]string{
+		"missing cloud":      strings.Replace(base, "cloud: gcp\n", "", 1),
+		"bad cloud":          strings.Replace(base, "cloud: gcp", "cloud: azure", 1),
+		"bad mode":           strings.Replace(base, "mode: exchange", "mode: both", 1),
+		"empty audience":     strings.Replace(base, "audience: ibroker", "audience: \"\"", 1),
+		"onboarding no url":  strings.Replace(strings.Replace(base, "mode: exchange", "mode: onboarding", 1), "public_url: https://broker.example.com\n", "", 1),
+		"duplicate owner":    base + owner2,
+		"bad kind":           strings.Replace(base, "kind: organization", "kind: team", 1),
+		"no login":           strings.Replace(base, "login: acme\n", "", 1),
+		"no policy repo":     strings.Replace(base, "policy_repository_id: 7\n", "", 1),
+		"no bundle path":     strings.Replace(base, "bundle_path: /bundles/acme\n", "", 1),
+		"short sha":          strings.Replace(base, sha, "abc", 1),
+		"upper sha":          strings.Replace(base, sha, strings.ToUpper(sha), 1),
+		"anchor no ref":      strings.Replace(base, "workflow_ref: acme/policy/.github/workflows/onboard.yml@refs/heads/main", "workflow_ref: \"\"", 1),
+		"anchor no env":      strings.Replace(base, "environment: onboarding", "actor_id: 0", 1),
+		"unknown role":       strings.Replace(base, "[org-admin]", "[nope]", 1),
+		"http github_api":    base + "github_api: http://api.example.com\n",
+		"http jwks":          base + "jwks_url: http://x.example.com/jwks\n",
+		"http issuer":        base + "oidc_issuer: http://x.example.com\n",
+		"http public_url":    strings.Replace(base, "https://broker", "http://broker", 1),
+		"loopback non-local": base + "github_web: http://127.0.0.1:1\n",
+		"unknown field":      base + "bogus: 1\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, body)); err == nil {
+				t.Fatal("want error")
+			}
+		})
+	}
+	t.Run("missing file", func(t *testing.T) {
+		if _, err := Load(filepath.Join(t.TempDir(), "nope")); err == nil {
+			t.Fatal("want error")
+		}
+	})
+}
+
+func TestKeyRef(t *testing.T) {
+	if got := KeyRef(42, "release"); got != "42-release" {
+		t.Errorf("KeyRef %q", got)
+	}
+	if got := SecretName(42, "deps-approve"); got != "42-deps-approve-webhook" {
+		t.Errorf("SecretName %q", got)
+	}
+}
+
+func TestModeEnvOverride(t *testing.T) {
+	t.Setenv("IBROKER_MODE", "onboarding")
+	c, err := Load(write(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Mode != "onboarding" {
+		t.Errorf("mode %q", c.Mode)
+	}
+	t.Setenv("IBROKER_MODE", "bogus")
+	if _, err := Load(write(t, base)); err == nil {
+		t.Fatal("want error for bad override")
+	}
+}

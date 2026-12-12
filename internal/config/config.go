@@ -1,0 +1,216 @@
+// Package config loads the operator-owned deployment config (SPEC §10.1).
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+
+	"github.com/leniva-ab/identity-broker/internal/policy"
+	"go.yaml.in/yaml/v3"
+)
+
+type Config struct {
+	Cloud             string        `yaml:"cloud"`
+	Mode              string        `yaml:"mode"`
+	Audience          string        `yaml:"audience"`
+	PublicURL         string        `yaml:"public_url"`
+	Owners            []OwnerConfig `yaml:"owners"`
+	DisabledRoles     []string      `yaml:"disabled_roles"`
+	GitHubAPI         string        `yaml:"github_api"`
+	GitHubWeb         string        `yaml:"github_web"`
+	OIDCIssuer        string        `yaml:"oidc_issuer"`
+	JWKSURL           string        `yaml:"jwks_url"`
+	DepsAuthorUserIDs []int64       `yaml:"deps_author_user_ids"`
+}
+
+type OwnerConfig struct {
+	OwnerID            int64  `yaml:"owner_id"`
+	Login              string `yaml:"login"`
+	Kind               string `yaml:"kind"`
+	PolicyRepositoryID int64  `yaml:"policy_repository_id"`
+	BundlePath         string `yaml:"bundle_path"`
+	BundleSHA256       string `yaml:"bundle_sha256"`
+	Onboarding         Anchor `yaml:"onboarding"`
+}
+
+// Anchor pins who may onboard an owner: a workflow plus an environment or an actor.
+type Anchor struct {
+	WorkflowRef string `yaml:"workflow_ref"`
+	Environment string `yaml:"environment"`
+	ActorID     int64  `yaml:"actor_id"`
+}
+
+var sha256Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Load reads and validates the config. IBROKER_MODE overrides mode.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("config: empty file")
+		}
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("config: multiple YAML documents")
+	}
+	if m := os.Getenv("IBROKER_MODE"); m != "" {
+		c.Mode = m
+	}
+	if c.GitHubAPI == "" {
+		c.GitHubAPI = "https://api.github.com"
+	}
+	if c.GitHubWeb == "" {
+		c.GitHubWeb = "https://github.com"
+	}
+	if c.OIDCIssuer == "" {
+		c.OIDCIssuer = "https://token.actions.githubusercontent.com"
+	}
+	if c.JWKSURL == "" {
+		c.JWKSURL = strings.TrimRight(c.OIDCIssuer, "/") + "/.well-known/jwks"
+	}
+	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	return &c, nil
+}
+
+func (c *Config) validate() error {
+	switch c.Cloud {
+	case "gcp", "aws", "local":
+	case "":
+		return errors.New("cloud is required")
+	default:
+		return fmt.Errorf("cloud %q must be gcp, aws or local", c.Cloud)
+	}
+	switch c.Mode {
+	case "exchange", "onboarding":
+	default:
+		return fmt.Errorf("mode %q must be exchange or onboarding", c.Mode)
+	}
+	if c.Audience == "" {
+		return errors.New("audience is required")
+	}
+	if c.Mode == "onboarding" && c.PublicURL == "" {
+		return errors.New("public_url is required in onboarding mode")
+	}
+	urls := map[string]string{
+		"github_api": c.GitHubAPI, "github_web": c.GitHubWeb,
+		"oidc_issuer": c.OIDCIssuer, "jwks_url": c.JWKSURL,
+	}
+	if c.PublicURL != "" {
+		urls["public_url"] = c.PublicURL
+	}
+	for name, u := range urls {
+		if err := checkURL(c.Cloud == "local", u); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	for _, r := range c.DisabledRoles {
+		if !knownRole(r) {
+			return fmt.Errorf("disabled_roles: unknown role %q", r)
+		}
+	}
+	seen := map[int64]bool{}
+	for i, o := range c.Owners {
+		if seen[o.OwnerID] {
+			return fmt.Errorf("owners[%d]: duplicate owner_id %d", i, o.OwnerID)
+		}
+		seen[o.OwnerID] = true
+		if err := o.validate(); err != nil {
+			return fmt.Errorf("owners[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func (o OwnerConfig) validate() error {
+	if o.OwnerID <= 0 {
+		return errors.New("owner_id is required")
+	}
+	if o.Kind != "organization" && o.Kind != "user" {
+		return fmt.Errorf("kind %q must be organization or user", o.Kind)
+	}
+	if o.Login == "" {
+		return errors.New("login is required")
+	}
+	if o.PolicyRepositoryID <= 0 {
+		return errors.New("policy_repository_id is required")
+	}
+	if o.BundlePath == "" {
+		return errors.New("bundle_path is required")
+	}
+	if !sha256Re.MatchString(o.BundleSHA256) {
+		return errors.New("bundle_sha256 must be 64 lowercase hex characters")
+	}
+	if o.Onboarding.WorkflowRef == "" {
+		return errors.New("onboarding.workflow_ref is required")
+	}
+	if o.Onboarding.Environment == "" && o.Onboarding.ActorID == 0 {
+		return errors.New("onboarding needs an environment or an actor_id")
+	}
+	return nil
+}
+
+func knownRole(r string) bool {
+	for _, k := range policy.Roles {
+		if k == r {
+			return true
+		}
+	}
+	return false
+}
+
+// checkURL requires https; the local cloud also allows loopback http for tests and compose.
+func checkURL(local bool, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("invalid URL %q", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if local && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost") {
+		return nil
+	}
+	return fmt.Errorf("URL %q must be https", raw)
+}
+
+// RoleDisabled reports whether the operator disabled the role.
+func (c *Config) RoleDisabled(role string) bool {
+	for _, r := range c.DisabledRoles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
+// Owner returns the config of a served owner.
+func (c *Config) Owner(id int64) (OwnerConfig, bool) {
+	for _, o := range c.Owners {
+		if o.OwnerID == id {
+			return o, true
+		}
+	}
+	return OwnerConfig{}, false
+}
+
+// KeyRef names the KMS key of an (owner, role).
+func KeyRef(ownerID int64, role string) string { return fmt.Sprintf("%d-%s", ownerID, role) }
+
+// SecretName names the webhook secret of an (owner, role).
+func SecretName(ownerID int64, role string) string { return KeyRef(ownerID, role) + "-webhook" }
