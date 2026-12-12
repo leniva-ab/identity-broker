@@ -1,0 +1,597 @@
+// Package github is an in-memory fake of the GitHub REST and GraphQL endpoints
+// the broker's SCM adapter uses. Unknown routes answer 404.
+package github
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/leniva-ab/identity-broker/internal/core"
+)
+
+// Request is one recorded request. Auth header values are never kept.
+type Request struct {
+	Method, Path string
+	Body         any
+}
+
+type installation struct{ id, ownerID int64 }
+
+type issued struct {
+	live    bool
+	expires time.Time
+}
+
+type pullRequest struct {
+	pr      core.PullRequest
+	files   []core.PRFile
+	authors []int64
+}
+
+// Server is the fake. Create it with New.
+type Server struct {
+	URL string
+
+	t   testing.TB
+	srv *httptest.Server
+
+	mu         sync.Mutex
+	keys       map[int64]*rsa.PublicKey
+	installs   []installation
+	repos      map[int64][]core.Repo
+	empty      map[string]bool
+	prs        map[string]*pullRequest
+	rules      map[string][]string
+	checks     map[string][]core.CheckRun
+	convs      map[string]core.Conversion
+	rulesets   map[string][]core.BypassActor
+	tokens     map[string]*issued
+	order      []string
+	failNext   map[string]int
+	rateNext   map[string]bool
+	reqs       []Request
+	lastIDs    []int64
+	lastPerms  core.Permissions
+	tokenTTL   time.Duration
+	nextTokSeq int
+}
+
+// New starts a fake GitHub that is closed with the test.
+func New(t testing.TB) *Server {
+	s := &Server{
+		t: t, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
+		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
+		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{},
+		rulesets: map[string][]core.BypassActor{}, tokens: map[string]*issued{},
+		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
+	}
+	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
+	s.URL = s.srv.URL
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// TrustAppKey registers the public key that App appID's JWTs must verify against.
+func (s *Server) TrustAppKey(appID int64, pub *rsa.PublicKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys[appID] = pub
+}
+
+func (s *Server) AddInstallation(id, ownerID int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.installs = append(s.installs, installation{id, ownerID})
+}
+
+// AddRepo makes r visible to the installation.
+func (s *Server) AddRepo(installationID int64, r core.Repo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.repos[installationID] = append(s.repos[installationID], r)
+}
+
+// SetRepoEmpty makes the commits API answer 409 for the repository.
+func (s *Server) SetRepoEmpty(repoFullName string, empty bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.empty[repoFullName] = empty
+}
+
+// AddPR stores a pull request with its files and commit author IDs (0 = null author).
+func (s *Server) AddPR(repoFullName string, pr core.PullRequest, files []core.PRFile, commitAuthorIDs []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prs[prKey(repoFullName, pr.Number)] = &pullRequest{pr, files, commitAuthorIDs}
+}
+
+// SetRules sets the rule types that apply to a branch.
+func (s *Server) SetRules(repoFullName, branch string, ruleTypes []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rules[repoFullName+"#"+branch] = ruleTypes
+}
+
+func (s *Server) SetCheckRuns(repoFullName, sha string, runs []core.CheckRun) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checks[repoFullName+"@"+sha] = runs
+}
+
+func (s *Server) SetConversion(code string, c core.Conversion) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.convs[code] = c
+}
+
+// SetRuleset stores bypass actors. scope is an org login or a repo full name.
+func (s *Server) SetRuleset(scope string, id int64, actors []core.BypassActor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rulesets[scope+"#"+strconv.FormatInt(id, 10)] = actors
+}
+
+// SetTokenTTL changes the lifetime of tokens minted from now on.
+func (s *Server) SetTokenTTL(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokenTTL = d
+}
+
+// FailNext answers the next request to path with status, before auth.
+func (s *Server) FailNext(path string, status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failNext[path] = status
+}
+
+// RateLimitNext answers the next request to path with 403 and X-RateLimit-Remaining: 0.
+func (s *Server) RateLimitNext(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rateNext[path] = true
+}
+
+func (s *Server) Requests() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Request(nil), s.reqs...)
+}
+
+// IssuedTokens lists every token ever minted, oldest first.
+func (s *Server) IssuedTokens() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.order...)
+}
+
+// TokenValid reports whether tok is issued, not revoked and not expired.
+func (s *Server) TokenValid(tok string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.validLocked(tok)
+}
+
+// LastMint returns the repository IDs (nil when omitted) and permissions of the latest mint.
+func (s *Server) LastMint() ([]int64, core.Permissions) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]int64(nil), s.lastIDs...), s.lastPerms
+}
+
+func prKey(repo string, n int) string { return repo + "#" + strconv.Itoa(n) }
+
+func (s *Server) validLocked(tok string) bool {
+	i, ok := s.tokens[tok]
+	return ok && i.live && time.Now().Before(i.expires)
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var body any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &body)
+	}
+	s.mu.Lock()
+	s.reqs = append(s.reqs, Request{r.Method, r.URL.Path, body})
+	status, failing := s.failNext[r.URL.Path]
+	delete(s.failNext, r.URL.Path)
+	rate := s.rateNext[r.URL.Path]
+	delete(s.rateNext, r.URL.Path)
+	s.mu.Unlock()
+	if rate {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		http.Error(w, "rate limited", http.StatusForbidden)
+		return
+	}
+	if failing {
+		http.Error(w, "injected", status)
+		return
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app/installations", s.appAuth(s.listInstallations))
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", s.appAuth(func(w http.ResponseWriter, r *http.Request) {
+		s.mint(w, r, raw)
+	}))
+	mux.HandleFunc("DELETE /installation/token", s.revoke)
+	mux.HandleFunc("GET /installation/repositories", s.instAuth(s.instRepos))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", s.instAuth(s.getPR))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}/files", s.instAuth(s.prFiles))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}/commits", s.instAuth(s.prCommits))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/pulls/{n}/reviews", s.instAuth(s.review))
+	mux.HandleFunc("POST /graphql", s.instAuth(func(w http.ResponseWriter, r *http.Request) { s.graphql(w, raw) }))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/rules/branches/{branch...}", s.instAuth(s.branchRules))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", s.instAuth(s.checkRuns))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits", s.instAuth(s.commits))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/actions/runs/{run}/deployment_protection_rule", s.instAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("GET /orgs/{org}/rulesets/{id}", s.instAuth(s.orgRuleset))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/rulesets/{id}", s.instAuth(s.repoRuleset))
+	mux.HandleFunc("POST /app-manifests/{code}/conversions", s.convert)
+	mux.ServeHTTP(w, r)
+}
+
+func bearer(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if v, ok := strings.CutPrefix(h, "Bearer "); ok {
+		return v
+	}
+	return ""
+}
+
+func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.verifyJWT(bearer(r)) {
+			http.Error(w, "bad credentials", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) instAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.TokenValid(bearer(r)) {
+			http.Error(w, "bad credentials", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) verifyJWT(tok string) bool {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	enc := base64.RawURLEncoding
+	hdr, err1 := enc.DecodeString(parts[0])
+	pl, err2 := enc.DecodeString(parts[1])
+	sig, err3 := enc.DecodeString(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return false
+	}
+	var h struct{ Alg string }
+	var c struct {
+		Iss      string
+		Iat, Exp int64
+	}
+	if json.Unmarshal(hdr, &h) != nil || json.Unmarshal(pl, &c) != nil || h.Alg != "RS256" {
+		return false
+	}
+	appID, err := strconv.ParseInt(c.Iss, 10, 64)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	pub := s.keys[appID]
+	s.mu.Unlock()
+	if pub == nil {
+		return false
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig) != nil {
+		return false
+	}
+	now := time.Now().Unix()
+	return c.Iat <= now && now <= c.Exp
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// page returns the [lo,hi) window for the request and sets the Link header.
+func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (lo, hi int) {
+	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if per <= 0 {
+		per = 30
+	}
+	per = min(per, 100)
+	pg, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pg = max(pg, 1)
+	lo = min((pg-1)*per, n)
+	hi = min(lo+per, n)
+	if hi < n {
+		q := r.URL.Query()
+		q.Set("page", strconv.Itoa(pg+1))
+		w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, s.URL, r.URL.Path, q.Encode()))
+	}
+	return lo, hi
+}
+
+func (s *Server) listInstallations(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	all := append([]installation(nil), s.installs...)
+	s.mu.Unlock()
+	lo, hi := s.page(w, r, len(all))
+	out := []map[string]any{}
+	for _, in := range all[lo:hi] {
+		out = append(out, map[string]any{"id": in.id, "account": map[string]any{"id": in.ownerID}})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) mint(w http.ResponseWriter, r *http.Request, raw []byte) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	var req struct {
+		RepositoryIDs []int64           `json:"repository_ids"`
+		Permissions   map[string]string `json:"permissions"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		http.Error(w, "bad body", http.StatusUnprocessableEntity)
+		return
+	}
+	s.mu.Lock()
+	known := false
+	for _, in := range s.installs {
+		known = known || in.id == id
+	}
+	if !known {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	s.nextTokSeq++
+	tok := "fakeinst_" + hex.EncodeToString(b)
+	exp := time.Now().Add(s.tokenTTL)
+	s.tokens[tok] = &issued{live: true, expires: exp}
+	s.order = append(s.order, tok)
+	s.lastIDs, s.lastPerms = req.RepositoryIDs, core.Permissions(req.Permissions)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"token": tok, "expires_at": exp.UTC().Format(time.RFC3339), "permissions": req.Permissions,
+	})
+}
+
+func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
+	tok := bearer(r)
+	s.mu.Lock()
+	ok := s.validLocked(tok)
+	if ok {
+		s.tokens[tok].live = false
+	}
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "bad credentials", http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) instRepos(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	var all []core.Repo
+	for _, rs := range s.repos {
+		all = append(all, rs...)
+	}
+	s.mu.Unlock()
+	lo, hi := s.page(w, r, len(all))
+	out := []map[string]any{}
+	for _, repo := range all[lo:hi] {
+		out = append(out, map[string]any{
+			"id": repo.ID, "name": repo.Name, "full_name": repo.FullName,
+			"owner": map[string]any{"id": repo.OwnerID},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total_count": len(all), "repositories": out})
+}
+
+func (s *Server) lookupPR(w http.ResponseWriter, r *http.Request) *pullRequest {
+	n, _ := strconv.Atoi(r.PathValue("n"))
+	s.mu.Lock()
+	pr := s.prs[prKey(r.PathValue("owner")+"/"+r.PathValue("repo"), n)]
+	s.mu.Unlock()
+	if pr == nil {
+		http.NotFound(w, r)
+	}
+	return pr
+}
+
+func (s *Server) getPR(w http.ResponseWriter, r *http.Request) {
+	p := s.lookupPR(w, r)
+	if p == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"number": p.pr.Number, "node_id": p.pr.NodeID, "state": p.pr.State, "draft": p.pr.Draft,
+		"head": map[string]any{"sha": p.pr.HeadSHA, "ref": p.pr.HeadRef},
+		"base": map[string]any{"ref": p.pr.BaseRef},
+		"user": map[string]any{"login": p.pr.AuthorLogin, "id": p.pr.AuthorID, "type": p.pr.AuthorType},
+	})
+}
+
+func (s *Server) prFiles(w http.ResponseWriter, r *http.Request) {
+	p := s.lookupPR(w, r)
+	if p == nil {
+		return
+	}
+	lo, hi := s.page(w, r, len(p.files))
+	out := []map[string]any{}
+	for _, f := range p.files[lo:hi] {
+		out = append(out, map[string]any{"filename": f.Filename, "status": f.Status, "patch": f.Patch})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) prCommits(w http.ResponseWriter, r *http.Request) {
+	p := s.lookupPR(w, r)
+	if p == nil {
+		return
+	}
+	lo, hi := s.page(w, r, len(p.authors))
+	out := []map[string]any{}
+	for _, id := range p.authors[lo:hi] {
+		c := map[string]any{"sha": "c" + strconv.FormatInt(id, 10), "author": nil}
+		if id != 0 {
+			c["author"] = map[string]any{"id": id}
+		}
+		out = append(out, c)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) review(w http.ResponseWriter, r *http.Request) {
+	if s.lookupPR(w, r) == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": 1, "state": "APPROVED"})
+}
+
+func (s *Server) graphql(w http.ResponseWriter, raw []byte) {
+	var req struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if json.Unmarshal(raw, &req) != nil || !strings.Contains(req.Query, "enablePullRequestAutoMerge") {
+		writeJSON(w, http.StatusOK, map[string]any{"errors": []map[string]any{{"message": "unsupported"}}})
+		return
+	}
+	id, _ := req.Variables["id"].(string)
+	s.mu.Lock()
+	found := false
+	for _, p := range s.prs {
+		found = found || p.pr.NodeID == id
+	}
+	s.mu.Unlock()
+	if !found {
+		writeJSON(w, http.StatusOK, map[string]any{"errors": []map[string]any{{"message": "not found"}}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"enablePullRequestAutoMerge": map[string]any{"clientMutationId": nil}}})
+}
+
+func (s *Server) branchRules(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	types, ok := s.rules[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("branch")]
+	s.mu.Unlock()
+	if !ok {
+		types = []string{}
+	}
+	lo, hi := s.page(w, r, len(types))
+	out := []map[string]any{}
+	for _, ty := range types[lo:hi] {
+		out = append(out, map[string]any{"type": ty})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) checkRuns(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	runs := s.checks[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("sha")]
+	s.mu.Unlock()
+	lo, hi := s.page(w, r, len(runs))
+	out := []map[string]any{}
+	for _, c := range runs[lo:hi] {
+		var concl any
+		if c.Conclusion != "" {
+			concl = c.Conclusion
+		}
+		out = append(out, map[string]any{"name": c.Name, "status": c.Status, "conclusion": concl, "app": map[string]any{"id": c.AppID}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": out})
+}
+
+func (s *Server) commits(w http.ResponseWriter, r *http.Request) {
+	full := r.PathValue("owner") + "/" + r.PathValue("repo")
+	s.mu.Lock()
+	empty := s.empty[full]
+	known := false
+	for _, rs := range s.repos {
+		for _, repo := range rs {
+			known = known || repo.FullName == full
+		}
+	}
+	_, flagged := s.empty[full]
+	s.mu.Unlock()
+	switch {
+	case empty:
+		writeJSON(w, http.StatusConflict, map[string]any{"message": "Git Repository is empty."})
+	case known || flagged:
+		writeJSON(w, http.StatusOK, []map[string]any{{"sha": "abc"}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) ruleset(w http.ResponseWriter, scope, id string) {
+	s.mu.Lock()
+	actors, ok := s.rulesets[scope+"#"+id]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	out := []map[string]any{}
+	for _, a := range actors {
+		out = append(out, map[string]any{"actor_id": a.ActorID, "actor_type": a.ActorType})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bypass_actors": out})
+}
+
+func (s *Server) orgRuleset(w http.ResponseWriter, r *http.Request) {
+	s.ruleset(w, r.PathValue("org"), r.PathValue("id"))
+}
+
+func (s *Server) repoRuleset(w http.ResponseWriter, r *http.Request) {
+	s.ruleset(w, r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("id"))
+}
+
+func (s *Server) convert(w http.ResponseWriter, r *http.Request) {
+	code, _ := url.PathUnescape(r.PathValue("code"))
+	s.mu.Lock()
+	c, ok := s.convs[code]
+	delete(s.convs, code) // codes are single-use
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": c.AppID, "slug": c.Slug, "client_id": c.ClientID,
+		"client_secret": string(c.ClientSecret), "webhook_secret": string(c.WebhookSecret), "pem": string(c.PEM),
+		"owner":       map[string]any{"id": c.OwnerID, "login": c.OwnerLogin},
+		"permissions": c.Permissions, "events": c.Events,
+	})
+}

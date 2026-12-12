@@ -34,3 +34,80 @@ type SecretStore interface {
 	Get(ctx context.Context, name string) ([]byte, error)
 	Put(ctx context.Context, name string, value []byte) error
 }
+
+// AppAPI covers GitHub App authentication and installation tokens.
+type AppAPI interface {
+	// FindInstallation matches account.id in GET /app/installations.
+	FindInstallation(ctx context.Context, appJWT string, ownerID int64) (int64, error)
+	// InstallationRepos mints a metadata-only token, lists, then revokes it.
+	InstallationRepos(ctx context.Context, appJWT string, installationID int64) ([]Repo, error)
+	MintToken(ctx context.Context, appJWT string, installationID int64, repoIDs []int64, p Permissions) (Token, error)
+	RevokeToken(ctx context.Context, token string) error
+}
+
+type PullRequest struct {
+	Number                                   int
+	NodeID, HeadSHA, HeadRef, BaseRef, State string
+	AuthorLogin                              string
+	AuthorID                                 int64
+	AuthorType                               string
+	Draft                                    bool
+}
+
+type PRFile struct{ Filename, Status, Patch string }
+
+type PRAPI interface {
+	GetPullRequest(ctx context.Context, token, repoFullName string, number int) (PullRequest, error)
+	// ListPRFiles paginates; more than 3000 files is an error.
+	ListPRFiles(ctx context.Context, token, repoFullName string, number int) ([]PRFile, error)
+	// ListPRCommitAuthorIDs fails closed on a commit without a GitHub author.
+	ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName string, number int) ([]int64, error)
+	Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error
+	EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error
+}
+
+type CheckRun struct {
+	Name, Status, Conclusion string
+	AppID                    int64
+}
+
+type DeployAPI interface {
+	// RefProtected is true iff a deletion, non_fast_forward, pull_request or update rule applies.
+	RefProtected(ctx context.Context, token, repoFullName, branch string) (bool, error)
+	CheckRuns(ctx context.Context, token, repoFullName, sha string) ([]CheckRun, error)
+	// AnswerDeployment state is "approved" or "rejected".
+	AnswerDeployment(ctx context.Context, token, callbackURL, environment, state, comment string) error
+	// RepoEmpty is true when the commits API answers 409.
+	RepoEmpty(ctx context.Context, token, repoFullName string) (bool, error)
+}
+
+type BypassActor struct {
+	ActorID   int64
+	ActorType string
+}
+
+type RulesetAPI interface {
+	GetOrgRuleset(ctx context.Context, token, org string, id int64) ([]BypassActor, error)
+	GetRepoRuleset(ctx context.Context, token, repoFullName string, id int64) ([]BypassActor, error)
+}
+
+type Conversion struct {
+	AppID, OwnerID                   int64
+	OwnerLogin, Slug, ClientID       string
+	PEM, WebhookSecret, ClientSecret []byte
+	Permissions                      Permissions
+	Events                           []string
+}
+
+type ManifestAPI interface {
+	ConvertManifest(ctx context.Context, code string) (Conversion, error)
+}
+
+// SCM is everything the broker needs from GitHub.
+type SCM interface {
+	AppAPI
+	PRAPI
+	DeployAPI
+	RulesetAPI
+	ManifestAPI
+}
