@@ -154,12 +154,19 @@ func TestRunCasesInBroker(t *testing.T) {
 	b := loadValid(t)
 	b.Cases["deploy-gate"] = []Case{
 		{Name: "ok", Rule: "gate-production", Claims: map[string]any{"repository_id": 2000002, "ref": "refs/heads/main", "environment": "production"}, Expect: "allow"},
+		{Name: "wrong env allow", Rule: "gate-production", Claims: map[string]any{"repository_id": 2000002, "ref": "refs/heads/main", "environment": "dev"}, Expect: "allow"},
 		{Name: "env", Rule: "gate-production", Claims: map[string]any{"repository_id": 2000002, "ref": "refs/heads/main", "environment": "dev"}, Expect: "deny", Reason: "NO_MATCHING_RULE", Matcher: "environment"},
 	}
 	b.Cases["deps-approve"] = []Case{
 		{Name: "ok", Rule: "approve-dependency-prs", Request: core.TokenRequest{Repositories: []string{"x"}}, Expect: "allow"},
 	}
 	for _, r := range b.RunCases(testNow) {
+		if r.Name == "wrong env allow" {
+			if r.Pass {
+				t.Errorf("wrong-environment allow case must fail")
+			}
+			continue
+		}
 		if (r.Role == "deploy-gate" || r.Role == "deps-approve") && !r.Pass {
 			t.Errorf("%s/%s: got %s", r.Role, r.Name, r.Got)
 		}
@@ -202,5 +209,24 @@ func TestRolesJSONStable(t *testing.T) {
 	}
 	if string(a) != string(want) {
 		t.Fatalf("got:\n%s", a)
+	}
+}
+
+func TestRunCasesInvalidClaims(t *testing.T) {
+	b := loadValid(t)
+	b.Cases = map[string][]Case{"release": {
+		{Name: "bad", Rule: "release-from-main", Claims: map[string]any{"repository_id": "x"}, Expect: "deny", Reason: "BAD_REQUEST"},
+	}}
+	res := b.RunCases(testNow)
+	if len(res) != 1 || res[0].Pass || !strings.HasPrefix(res[0].Got, "invalid case: ") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestLoadRejectsDeployGateCaseWithoutClaims(t *testing.T) {
+	d := copyDir(t, validDir)
+	edit(t, d, "tests/deploy-gate/cases.yaml", "  claims: { repository_id: 2000002, ref: refs/heads/main, environment: production }\n  request: { repositories: [platform-app], permissions: { deployments: write, actions: read } }", "  request: { repositories: [platform-app], permissions: { deployments: write, actions: read } }")
+	if _, err := LoadDir(d); err == nil || !strings.Contains(err.Error(), "needs claim") {
+		t.Fatalf("err = %v", err)
 	}
 }

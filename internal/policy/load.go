@@ -206,7 +206,7 @@ func LoadDir(dir string) (*Bundle, error) {
 		if err := validatePolicy(role, p, b.Owner, b.Manifests[role]); err != nil {
 			return nil, fmt.Errorf("policies/%s.yaml: %w", role, err)
 		}
-		if err := validateCases(p, b.Cases[role]); err != nil {
+		if err := validateCases(role, p, b.Cases[role]); err != nil {
 			return nil, fmt.Errorf("tests/%s: %w", role, err)
 		}
 	}
@@ -449,7 +449,7 @@ func checkWorkflowRef(ref string, owner Owner) error {
 	return fmt.Errorf("job_workflow_ref %q is not in a trusted workflow repository of %s", ref, owner.Login)
 }
 
-func validateCases(p RolePolicy, cases []Case) error {
+func validateCases(role string, p RolePolicy, cases []Case) error {
 	allow, deny := map[string]bool{}, map[string]bool{}
 	rules := map[string]bool{}
 	for _, r := range p.Rules {
@@ -458,6 +458,13 @@ func validateCases(p RolePolicy, cases []Case) error {
 	for _, c := range cases {
 		if !rules[c.Rule] {
 			return fmt.Errorf("case %q references unknown rule %q", c.Name, c.Rule)
+		}
+		if role == "deploy-gate" {
+			for _, k := range []string{"repository_id", "ref", "environment"} {
+				if _, ok := c.Claims[k]; !ok {
+					return fmt.Errorf("case %q: deploy-gate case needs claim %s", c.Name, k)
+				}
+			}
 		}
 		switch c.Expect {
 		case "allow":

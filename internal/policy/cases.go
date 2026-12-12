@@ -20,6 +20,10 @@ func (b *Bundle) RunCases(now time.Time) []CaseResult {
 	var out []CaseResult
 	for _, role := range Roles {
 		for _, c := range b.Cases[role] {
+			if _, err := claimsFromMap(c.Claims); err != nil {
+				out = append(out, CaseResult{Role: role, Name: c.Name, Got: "invalid case: " + err.Error()})
+				continue
+			}
 			got, denial := b.runCase(role, c, now)
 			res := CaseResult{Role: role, Name: c.Name, Got: got}
 			if denial == nil {
@@ -85,7 +89,7 @@ func (b *Bundle) decideInBroker(role string, c Case, claims core.Claims, req cor
 	if rule == nil {
 		return noMatch("rule")
 	}
-	if role == "deploy-gate" && len(c.Claims) > 0 {
+	if role == "deploy-gate" {
 		if ok, failed := rule.MatchDeployment(claims.RepositoryID, claims.Ref, claims.Environment, now); !ok {
 			return noMatch(failed)
 		}

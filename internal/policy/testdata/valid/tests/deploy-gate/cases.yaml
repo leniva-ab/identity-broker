@@ -1,23 +1,56 @@
 - name: request within the rule is allowed
   rule: gate-production
+  claims: { repository_id: 2000002, ref: refs/heads/main, environment: production }
   request: { repositories: [platform-app], permissions: { deployments: write, actions: read } }
   expect: allow
 - name: request above the rule ceiling is denied
   rule: gate-production
+  claims: { repository_id: 2000002, ref: refs/heads/main, environment: production }
   request: { repositories: [platform-app], permissions: { deployments: write, contents: write } }
   expect: deny
   reason: SCOPE_EXCEEDS_POLICY
 - name: repository outside the listed targets is denied
   rule: gate-production
+  claims: { repository_id: 2000002, ref: refs/heads/main, environment: production }
   request: { repositories: [platform-manifest], permissions: { deployments: write } }
   expect: deny
   reason: SCOPE_EXCEEDS_POLICY
+- name: other environment is denied
+  rule: gate-production
+  claims: { repository_id: 2000002, ref: refs/heads/main, environment: staging }
+  request: { repositories: [platform-app], permissions: { deployments: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: environment
+- name: other ref is denied
+  rule: gate-production
+  claims: { repository_id: 2000002, ref: refs/heads/feature, environment: production }
+  request: { repositories: [platform-app], permissions: { deployments: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: ref
 - name: version tag deployment is within the tag rule
   rule: gate-release-tags
+  claims: { repository_id: 2000002, ref: refs/tags/v1.2.3, environment: production }
   request: { repositories: [platform-app], permissions: { deployments: write } }
   expect: allow
 - name: tag rule never exceeds its ceiling
   rule: gate-release-tags
+  claims: { repository_id: 2000002, ref: refs/tags/v1.2.3, environment: production }
   request: { repositories: [platform-app], permissions: { deployments: write, administration: write } }
   expect: deny
   reason: SCOPE_EXCEEDS_POLICY
+- name: non-version tag is denied
+  rule: gate-release-tags
+  claims: { repository_id: 2000002, ref: refs/tags/nightly, environment: production }
+  request: { repositories: [platform-app], permissions: { deployments: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: ref
+- name: tag rule other environment is denied
+  rule: gate-release-tags
+  claims: { repository_id: 2000002, ref: refs/tags/v1.2.3, environment: staging }
+  request: { repositories: [platform-app], permissions: { deployments: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: environment
