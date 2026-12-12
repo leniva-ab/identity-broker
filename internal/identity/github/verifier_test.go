@@ -313,3 +313,77 @@ func TestFetchFailureFailsClosed(t *testing.T) {
 		t.Fatalf("want 401 OIDC_INVALID, got %v", err)
 	}
 }
+
+func (f *fixture) fresh() map[string]any {
+	return f.claims(func(c map[string]any) {
+		c["iat"], c["nbf"] = f.now.Unix(), f.now.Unix()
+		c["exp"] = f.now.Add(5 * time.Minute).Unix()
+	})
+}
+
+func TestRemovedKeyStopsVerifyingAfterTTL(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.v.Verify(context.Background(), f.iss.Sign(f.claims(nil))); err != nil {
+		t.Fatal(err)
+	}
+	later := epoch.Add(61 * time.Minute)
+	laterClaims := func() map[string]any {
+		return f.claims(func(c map[string]any) {
+			c["iat"], c["nbf"] = later.Unix(), later.Unix()
+			c["exp"] = later.Add(5 * time.Minute).Unix()
+		})
+	}
+	oldTok := f.iss.Sign(laterClaims())
+	f.iss.Rotate()
+	f.iss.DropOld()
+	f.now = later
+	if _, err := f.v.Verify(context.Background(), oldTok); err == nil {
+		t.Fatal("dropped key still accepted after TTL")
+	}
+	if _, err := f.v.Verify(context.Background(), f.iss.Sign(laterClaims())); err != nil {
+		t.Fatalf("current key must verify: %v", err)
+	}
+}
+
+func TestStaleKeySetWithinMaxStale(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.v.Verify(context.Background(), f.iss.Sign(f.claims(nil))); err != nil {
+		t.Fatal(err)
+	}
+	f.iss.FailJWKS(true)
+	f.now = f.now.Add(2 * time.Hour)
+	if _, err := f.v.Verify(context.Background(), f.iss.Sign(f.fresh())); err != nil {
+		t.Fatalf("stale set within MaxStale must verify: %v", err)
+	}
+}
+
+func TestStaleKeySetBeyondMaxStale(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.v.Verify(context.Background(), f.iss.Sign(f.claims(nil))); err != nil {
+		t.Fatal(err)
+	}
+	f.iss.FailJWKS(true)
+	f.now = f.now.Add(6*time.Hour + time.Minute)
+	_, err := f.v.Verify(context.Background(), f.iss.Sign(f.fresh()))
+	var be *core.BrokerError
+	if !errors.As(err, &be) || be.Reason != core.ReasonOIDCInvalid {
+		t.Fatalf("want OIDC_INVALID, got %v", err)
+	}
+}
+
+func TestCanceledContextStillChargesRefresh(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tok := f.iss.SignWithHeader(map[string]any{"alg": "RS256", "kid": "nope"}, f.claims(nil))
+	if _, err := f.v.Verify(ctx, tok); err == nil {
+		t.Fatal("unknown kid accepted")
+	}
+	before := f.iss.JWKSHits()
+	for range 5 {
+		_, _ = f.v.Verify(context.Background(), tok)
+	}
+	if after := f.iss.JWKSHits(); after != before {
+		t.Fatalf("jwks hits went %d -> %d within MinRefresh", before, after)
+	}
+}

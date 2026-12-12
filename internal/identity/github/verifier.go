@@ -34,16 +34,19 @@ type VerifierOptions struct {
 	MaxAge     time.Duration // default 5m
 	Leeway     time.Duration // default 60s
 	MinRefresh time.Duration // default 60s
+	KeySetTTL  time.Duration // default 1h
+	MaxStale   time.Duration // default 6h
 }
 
 // Verifier implements core.IdentityVerifier for GitHub Actions tokens.
 type Verifier struct {
 	o VerifierOptions
 
-	mu        sync.RWMutex
-	keys      map[string]*rsa.PublicKey
-	lastFetch time.Time
-	fetched   bool
+	mu          sync.RWMutex
+	keys        map[string]*rsa.PublicKey
+	lastOK      time.Time
+	lastAttempt time.Time
+	attempted   bool
 
 	// refreshMu makes refresh single-flight: waiters re-check the cache.
 	refreshMu sync.Mutex
@@ -67,6 +70,12 @@ func NewVerifier(o VerifierOptions) *Verifier {
 	}
 	if o.MinRefresh == 0 {
 		o.MinRefresh = 60 * time.Second
+	}
+	if o.KeySetTTL == 0 {
+		o.KeySetTTL = time.Hour
+	}
+	if o.MaxStale == 0 {
+		o.MaxStale = 6 * time.Hour
 	}
 	return &Verifier{o: o, keys: map[string]*rsa.PublicKey{}}
 }
@@ -125,45 +134,55 @@ func decodeSegment(seg string, out any) error {
 	return json.Unmarshal(b, out)
 }
 
-func (v *Verifier) lookup(kid string) (*rsa.PublicKey, bool) {
+func (v *Verifier) lookup(kid string) (k *rsa.PublicKey, ok bool, lastOK time.Time) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
-	k, ok := v.keys[kid]
-	return k, ok
+	k, ok = v.keys[kid]
+	return k, ok, v.lastOK
 }
 
-// key returns the key for kid, refreshing the JWKS at most once per MinRefresh.
+// key returns the key for kid. It refreshes the JWKS on an unknown kid or a
+// key set older than KeySetTTL, at most once per MinRefresh, single-flight.
 func (v *Verifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	if k, ok := v.lookup(kid); ok {
+	if k, ok, lastOK := v.lookup(kid); ok && v.o.Now().Sub(lastOK) < v.o.KeySetTTL {
 		return k, nil
 	}
 	v.refreshMu.Lock()
 	defer v.refreshMu.Unlock()
-	if k, ok := v.lookup(kid); ok {
-		return k, nil
-	}
 	now := v.o.Now()
-	v.mu.RLock()
-	allowed := !v.fetched || now.Sub(v.lastFetch) >= v.o.MinRefresh
-	v.mu.RUnlock()
-	if !allowed {
-		return nil, invalid("unknown kid")
-	}
-	keys, err := v.fetch(ctx)
-	if err != nil {
-		// A canceled caller must not lock out the others for MinRefresh.
-		if ctx.Err() == nil {
-			v.mu.Lock()
-			v.lastFetch, v.fetched = now, true
-			v.mu.Unlock()
-		}
-		return nil, invalid("jwks fetch: %v", err)
-	}
-	v.mu.Lock()
-	v.keys, v.lastFetch, v.fetched = keys, now, true
-	v.mu.Unlock()
-	if k, ok := keys[kid]; ok {
+	k, ok, lastOK := v.lookup(kid)
+	if ok && now.Sub(lastOK) < v.o.KeySetTTL {
 		return k, nil
+	}
+	v.mu.RLock()
+	allowed := !v.attempted || now.Sub(v.lastAttempt) >= v.o.MinRefresh
+	v.mu.RUnlock()
+	if allowed {
+		// Detached so a disconnecting caller cannot dodge the MinRefresh charge.
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		v.mu.Lock()
+		v.lastAttempt, v.attempted = now, true
+		v.mu.Unlock()
+		keys, err := v.fetch(fctx)
+		if err == nil {
+			v.mu.Lock()
+			v.keys, v.lastOK = keys, now
+			v.mu.Unlock()
+			if nk, found := keys[kid]; found {
+				return nk, nil
+			}
+			return nil, invalid("unknown kid")
+		}
+		if !ok {
+			return nil, invalid("jwks fetch: %v", err)
+		}
+	}
+	if ok && now.Sub(lastOK) < v.o.MaxStale {
+		return k, nil
+	}
+	if ok {
+		return nil, invalid("key set too stale")
 	}
 	return nil, invalid("unknown kid")
 }

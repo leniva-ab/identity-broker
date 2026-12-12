@@ -28,6 +28,7 @@ type Issuer struct {
 	JWKSURL string
 
 	t    testing.TB
+	fail atomic.Bool
 	srv  *httptest.Server
 	hits atomic.Int64
 
@@ -67,6 +68,16 @@ func (i *Issuer) addKey() {
 
 // Rotate makes a new key current. Earlier keys stay published.
 func (i *Issuer) Rotate() { i.addKey() }
+
+// DropOld stops publishing every key except the current one.
+func (i *Issuer) DropOld() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.keys, i.cur = []key{i.keys[i.cur]}, 0
+}
+
+// FailJWKS makes the JWKS endpoint answer 500 while on is true.
+func (i *Issuer) FailJWKS(on bool) { i.fail.Store(on) }
 
 // Kid returns the current key id.
 func (i *Issuer) Kid() string {
@@ -109,6 +120,10 @@ func Segment(v any) string {
 
 func (i *Issuer) serveJWKS(w http.ResponseWriter, _ *http.Request) {
 	i.hits.Add(1)
+	if i.fail.Load() {
+		http.Error(w, "down", http.StatusInternalServerError)
+		return
+	}
 	type jwk struct {
 		Kty string `json:"kty"`
 		Use string `json:"use"`
