@@ -80,3 +80,10 @@ func (c *Custody) Describe(_ context.Context, keyRef string) (core.KeyState, err
 		return core.KeyEnabled, nil
 	}
 }
+
+// Reset empties an existing slot, standing in for an operator re-creating a retired key slot.
+func (c *Custody) Reset(keyRef string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slots[keyRef] = nil
+}

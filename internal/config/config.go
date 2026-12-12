@@ -213,4 +213,8 @@ func (c *Config) Owner(id int64) (OwnerConfig, bool) {
 func KeyRef(ownerID int64, role string) string { return fmt.Sprintf("%d-%s", ownerID, role) }
 
 // SecretName names the webhook secret of an (owner, role).
-func SecretName(ownerID int64, role string) string { return KeyRef(ownerID, role) + "-webhook" }
+func SecretName(ownerID int64, role string) string { return SecretNameForKey(KeyRef(ownerID, role)) }
+
+// SecretNameForKey names the webhook secret that belongs to the App whose key sits in keyRef,
+// so a rotation never overwrites the live App's secret.
+func SecretNameForKey(keyRef string) string { return keyRef + "-webhook" }

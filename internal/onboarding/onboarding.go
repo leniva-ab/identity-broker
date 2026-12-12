@@ -172,11 +172,14 @@ func (s *Service) chooseKeyRef(ctx context.Context, owner int64, role string, ro
 		return "", unavailable(err, core.ReasonStoreUnavailable)
 	}
 	if rotate {
-		ref += nextSuffix
 		if !found {
 			be := core.Deny(400, core.ReasonBadRequest)
 			be.Matcher = "registration"
 			return "", be
+		}
+		// Alternate between the two slots so the live key is never the target.
+		if reg.KeyRef != ref+nextSuffix {
+			ref += nextSuffix
 		}
 	} else if found && reg.Status == "registered" {
 		return "", core.Deny(409, core.ReasonAlreadyOnboarded)
@@ -277,21 +280,27 @@ func (s *Service) Callback(ctx context.Context, code, state string) *core.Broker
 		return s.failCallback(ctx, core.Deny(400, core.ReasonOnboardingMismatch), st, conv.AppID)
 	}
 
+	// Two starts can both pass the Start checks; only the first callback may import.
+	if be := s.recheckSlot(ctx, st); be != nil {
+		return s.failCallback(ctx, be, st, conv.AppID)
+	}
+
 	der, err := pemToPKCS8(conv.PEM)
 	defer clear(der)
-	if err == nil {
-		err = s.d.Custody.Import(ctx, st.KeyRef, der)
-	}
 	if err != nil {
 		return s.importFailed(ctx, st, conv, core.Deny(503, core.ReasonKMSUnavailable).WithErr(err))
 	}
 
+	// The secret goes first: a failure here leaves the slot empty and onboarding retryable.
 	if policy.WebhookRole(st.Role) {
 		secret := append([]byte(nil), conv.WebhookSecret...)
 		defer clear(secret)
-		if err := s.d.Secrets.Put(ctx, config.SecretName(st.OwnerID, st.Role), secret); err != nil {
-			return s.importFailed(ctx, st, conv, unavailable(err, core.ReasonStoreUnavailable))
+		if err := s.d.Secrets.Put(ctx, config.SecretNameForKey(st.KeyRef), secret); err != nil {
+			return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
 		}
+	}
+	if err := s.d.Custody.Import(ctx, st.KeyRef, der); err != nil {
+		return s.importFailed(ctx, st, conv, core.Deny(503, core.ReasonKMSUnavailable).WithErr(err))
 	}
 
 	if err := s.d.Store.PutRegistration(ctx, core.Registration{
@@ -310,10 +319,35 @@ func (s *Service) Callback(ctx context.Context, code, state string) *core.Broker
 	return nil
 }
 
-// importFailed records the failure and tells the caller. A failed rotation must not replace
-// the registration of the App that is still serving tokens.
+// recheckSlot repeats the Start checks at callback time, before any secret write or import.
+func (s *Service) recheckSlot(ctx context.Context, st core.OnboardingState) *core.BrokerError {
+	ks, err := s.d.Custody.Describe(ctx, st.KeyRef)
+	if err != nil {
+		return unavailable(err, core.ReasonKMSUnavailable)
+	}
+	if ks != core.KeyEmpty {
+		return core.Deny(409, core.ReasonAlreadyOnboarded)
+	}
+	if st.Rotate {
+		return nil
+	}
+	reg, found, err := s.d.Store.GetRegistration(ctx, st.OwnerID, st.Role)
+	if err != nil {
+		return unavailable(err, core.ReasonStoreUnavailable)
+	}
+	if found && reg.Status == "registered" {
+		return core.Deny(409, core.ReasonAlreadyOnboarded)
+	}
+	return nil
+}
+
+// importFailed records the failure and tells the caller. It never replaces a registered App:
+// that App is still serving tokens.
 func (s *Service) importFailed(ctx context.Context, st core.OnboardingState, conv core.Conversion, be *core.BrokerError) *core.BrokerError {
-	if !st.Rotate {
+	cur, found, err := s.d.Store.GetRegistration(ctx, st.OwnerID, st.Role)
+	if err != nil {
+		be = unavailable(err, core.ReasonStoreUnavailable)
+	} else if !found || cur.Status != "registered" {
 		if err := s.d.Store.PutRegistration(ctx, core.Registration{
 			OwnerID: st.OwnerID, Role: st.Role, AppID: conv.AppID, ClientID: conv.ClientID,
 			Slug: conv.Slug, KeyRef: st.KeyRef, Status: "IMPORT_FAILED",

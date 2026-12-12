@@ -132,6 +132,7 @@ type fx struct {
 	svc    *onboarding.Service
 	seq    atomic.Int64
 	custo  core.KeyCustody
+	d      core.SecretStore
 }
 
 func newFx(t *testing.T) *fx {
@@ -163,6 +164,13 @@ func newFx(t *testing.T) *fx {
 	return f
 }
 
+func (f *fx) secrets() core.SecretStore {
+	if f.d != nil {
+		return f.d
+	}
+	return f.sec
+}
+
 func (f *fx) build() {
 	v := idgh.NewVerifier(idgh.VerifierOptions{
 		Issuer: f.iss.URL, Audience: audience, JWKSURL: f.iss.JWKSURL,
@@ -170,7 +178,7 @@ func (f *fx) build() {
 	})
 	f.svc = onboarding.New(onboarding.Deps{
 		Verifier: v, Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
-		Custody: f.custo, Store: f.st, Audit: f.au, SCM: f.scm, Secrets: f.sec,
+		Custody: f.custo, Store: f.st, Audit: f.au, SCM: f.scm, Secrets: f.secrets(),
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
 			return "audit-" + strconv.FormatInt(f.seq.Add(1), 10)
@@ -495,9 +503,113 @@ func TestRotation(t *testing.T) {
 	if ks, _ := f.kc.Describe(ctx, normal); ks != core.KeyEnabled {
 		t.Fatalf("normal key %v", ks)
 	}
-	// The -next slot is now used.
+	// The live registration sits in -next, so the next rotation targets the base slot,
+	// which is still enabled.
 	if _, be := f.start("release", true, nil); be == nil || be.Status != 409 || be.Reason != core.ReasonAlreadyOnboarded {
-		t.Fatalf("rotate into used slot: %+v", be)
+		t.Fatalf("rotate into enabled base slot: %+v", be)
+	}
+	f.kc.Reset(normal)
+	state = f.mustStart("release", true)
+	st, ok, _ = f.st.PeekOnboardingState(ctx, state, f.now)
+	if !ok || st.KeyRef != normal {
+		t.Fatalf("second rotation target %+v", st)
+	}
+	k = newKey(t, 2)
+	code = f.setConv(f.conversion("release", 702, k, pkcs1PEM(k)))
+	if be := f.svc.Callback(ctx, code, state); be != nil {
+		t.Fatalf("second callback: %v", be)
+	}
+	reg, _, _ = f.st.GetRegistration(ctx, ownerID, "release")
+	if reg.AppID != 702 || reg.KeyRef != normal {
+		t.Fatalf("registration %+v", reg)
+	}
+}
+
+func TestSecondStartCannotClobberFirstRegistration(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	ref := f.emptySlot("release")
+	s1 := f.mustStart("release", false)
+	s2 := f.mustStart("release", false)
+	k := newKey(t, 0)
+	if be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 1000, k, pkcs1PEM(k))), s1); be != nil {
+		t.Fatal(be)
+	}
+	be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 1001, k, pkcs1PEM(k))), s2)
+	if be == nil || be.Status != 409 || be.Reason != core.ReasonAlreadyOnboarded {
+		t.Fatalf("second callback: %+v", be)
+	}
+	reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release")
+	if reg.AppID != 1000 || reg.Status != "registered" || reg.KeyRef != ref {
+		t.Fatalf("first registration damaged: %+v", reg)
+	}
+
+	// Even a failing import must not downgrade a registered App.
+	f.custo = failImport{KeyCustody: f.kc, err: errors.New("kms down")}
+	f.build()
+	f.kc.Create(ref + "-next")
+	s3 := f.mustStart("release", true)
+	be = f.svc.Callback(ctx, f.setConv(f.conversion("release", 1002, k, pkcs1PEM(k))), s3)
+	if be == nil || be.Reason != core.ReasonKMSUnavailable {
+		t.Fatalf("err %+v", be)
+	}
+	if reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release"); reg.AppID != 1000 || reg.Status != "registered" {
+		t.Fatalf("registered App downgraded: %+v", reg)
+	}
+}
+
+type failSecrets struct{ core.SecretStore }
+
+func (failSecrets) Put(context.Context, string, []byte) error { return errors.New("secret store down") }
+
+func TestSecretFailureLeavesSlotEmpty(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	ref := f.emptySlot("deps-approve")
+	f.d = failSecrets{f.sec}
+	f.build()
+	state := f.mustStart("deps-approve", false)
+	k := newKey(t, 0)
+	be := f.svc.Callback(ctx, f.setConv(f.conversion("deps-approve", 1010, k, pkcs1PEM(k))), state)
+	if be == nil || be.Status != 503 || be.Reason != core.ReasonStoreUnavailable {
+		t.Fatalf("err %+v", be)
+	}
+	if ks, _ := f.kc.Describe(ctx, ref); ks != core.KeyEmpty {
+		t.Fatalf("slot %v, want empty", ks)
+	}
+	if _, ok, _ := f.st.GetRegistration(ctx, ownerID, "deps-approve"); ok {
+		t.Fatal("registration written")
+	}
+	f.d = nil
+	f.build()
+	if _, be := f.start("deps-approve", false, nil); be != nil {
+		t.Fatalf("retry: %v", be)
+	}
+}
+
+func TestRotationKeepsLiveWebhookSecret(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	base := f.emptySlot("deps-approve")
+	old, _ := f.onboard("deps-approve", 1020, 0)
+	f.kc.Create(base + "-next")
+	state := f.mustStart("deps-approve", true)
+	k := newKey(t, 1)
+	c := f.conversion("deps-approve", 1021, k, pkcs1PEM(k))
+	want := string(c.WebhookSecret)
+	if be := f.svc.Callback(ctx, f.setConv(c), state); be != nil {
+		t.Fatal(be)
+	}
+	got, err := f.sec.Get(ctx, config.SecretNameForKey(base))
+	if err != nil || string(got) != string(old.WebhookSecret) {
+		t.Fatalf("live secret changed: %v", err)
+	}
+	if config.SecretNameForKey(base) != config.SecretName(ownerID, "deps-approve") {
+		t.Fatal("base slot name must equal SecretName")
+	}
+	gotNext, err := f.sec.Get(ctx, base+"-next-webhook")
+	if err != nil || string(gotNext) != want {
+		t.Fatalf("next secret: %v", err)
 	}
 }
 
