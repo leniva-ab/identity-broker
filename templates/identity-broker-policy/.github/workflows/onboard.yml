@@ -1,0 +1,66 @@
+name: onboard
+
+on:
+  workflow_dispatch:
+    inputs:
+      role:
+        description: Role to onboard
+        type: choice
+        required: true
+        options:
+          - release
+          - deps-merge
+          - deps-approve
+          - pr-author
+          - reader
+          - org-admin
+          - governance
+          - reporter
+          - deploy-gate
+      rotate:
+        description: Create a new App for an already onboarded role
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  onboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: onboarding
+    permissions:
+      id-token: write
+    steps:
+      - name: Request onboarding URL
+        env:
+          ROLE: ${{ inputs.role }}
+          ROTATE: ${{ inputs.rotate }}
+          AUDIENCE: ${{ vars.IBROKER_AUDIENCE }}
+          ONBOARDING_URL: ${{ vars.IBROKER_ONBOARDING_URL }}
+        run: |
+          set -euo pipefail
+          : "${AUDIENCE:?repository variable IBROKER_AUDIENCE is required}"
+          : "${ONBOARDING_URL:?repository variable IBROKER_ONBOARDING_URL is required}"
+          token="$(curl --fail --silent --show-error --get \
+            --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            --data-urlencode "audience=${AUDIENCE}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq --raw-output .value)"
+          echo "::add-mask::${token}"
+          body="$(jq --null-input --compact-output \
+            --arg role "$ROLE" --argjson rotate "$ROTATE" \
+            '{role: $role, rotate: $rotate}')"
+          response="$(curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer ${token}" \
+            --header "Content-Type: application/json" \
+            --data "$body" \
+            "${ONBOARDING_URL}/v1/apps/onboarding")"
+          url="$(jq --raw-output .url <<<"$response")"
+          {
+            echo "### Onboarding URL for \`${ROLE}\`"
+            echo
+            echo "${url}"
+            echo
+            echo "Open it within 10 minutes. It works once."
+          } >> "$GITHUB_STEP_SUMMARY"

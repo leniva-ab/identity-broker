@@ -1,0 +1,33 @@
+- name: unprotected ref may read
+  rule: read-owner-repositories
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: false
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-manifest], permissions: { contents: read } }
+  expect: allow
+- name: self-hosted runner is denied
+  rule: read-owner-repositories
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: false
+    event_name: push
+    runner_environment: self-hosted
+  request: { repositories: [platform-manifest], permissions: { contents: read } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: runner_environment
+- name: write request is denied
+  rule: read-owner-repositories
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: false
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-manifest], permissions: { contents: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

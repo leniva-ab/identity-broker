@@ -1,0 +1,18 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: org-admin
+rules:
+  - name: apply-org-config
+    match:
+      repository_id: 2000001
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+      environment: org-config
+    targets: owner-repositories
+    permissions: { administration: write }
+  - name: seed-empty-repository
+    match:
+      repository_id: 2000001
+      job_workflow_ref: "leniva-ab/repo-templates/.github/workflows/seed.yml@refs/heads/main"
+      environment: org-config
+    targets: empty-repository
+    permissions: { contents: write, workflows: write }

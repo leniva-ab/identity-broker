@@ -1,0 +1,55 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      BUNDLE: policy-bundle-${{ github.sha }}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ibroker
+        env:
+          IBROKER_VERSION: ${{ vars.IBROKER_VERSION }}
+          IBROKER_SHA256: ${{ vars.IBROKER_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${IBROKER_VERSION:?repository variable IBROKER_VERSION is required}"
+          : "${IBROKER_SHA256:?repository variable IBROKER_SHA256 is required}"
+          asset="ibroker_${IBROKER_VERSION#v}_linux_amd64"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/bin/ibroker" \
+            "https://github.com/leniva-ab/identity-broker/releases/download/${IBROKER_VERSION}/${asset}"
+          echo "${IBROKER_SHA256}  $RUNNER_TEMP/bin/ibroker" | sha256sum --check --strict -
+          chmod +x "$RUNNER_TEMP/bin/ibroker"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build bundle
+        run: ibroker policy bundle . "$BUNDLE"
+      - name: Attest bundle
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.BUNDLE }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: policy-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$BUNDLE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Policy bundle ${GITHUB_SHA}" \
+            --notes "Policy bundle for commit ${GITHUB_SHA}."

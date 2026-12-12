@@ -1,0 +1,8 @@
+name: leniva-ab-org-admin
+description: ibroker org-admin role
+public: false
+default_permissions: { administration: write, organization_administration: read, contents: write, workflows: write, metadata: read }
+default_events: [repository_ruleset, installation_repositories]
+hook_attributes:
+  url: https://ibroker.example.invalid/v1/webhooks/github
+  active: true

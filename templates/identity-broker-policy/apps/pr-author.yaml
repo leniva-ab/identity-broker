@@ -1,0 +1,7 @@
+name: leniva-ab-pr-author
+description: ibroker pr-author role
+public: false
+default_permissions: { contents: write, pull_requests: write, workflows: write, metadata: read }
+default_events: []
+hook_attributes:
+  active: false

@@ -1,0 +1,12 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: governance
+rules:
+  - name: post-pr-policy-check
+    match:
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/pr-policy.yml@refs/heads/main"
+      event_name: [pull_request]
+      protected_ref: false
+      ref: "refs/pull/*/merge"
+    targets: same-repository
+    permissions: { checks: write, statuses: write, contents: read, pull_requests: read }

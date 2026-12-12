@@ -1,0 +1,7 @@
+name: leniva-ab-reader
+description: ibroker reader role
+public: false
+default_permissions: { contents: read, metadata: read }
+default_events: []
+hook_attributes:
+  active: false

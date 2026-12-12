@@ -1,0 +1,7 @@
+name: leniva-ab-reporter
+description: ibroker reporter role
+public: false
+default_permissions: { contents: write, metadata: read }
+default_events: []
+hook_attributes:
+  active: false

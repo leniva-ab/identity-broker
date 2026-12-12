@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+
+permissions: {}
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ibroker
+        env:
+          IBROKER_VERSION: ${{ vars.IBROKER_VERSION }}
+          IBROKER_SHA256: ${{ vars.IBROKER_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${IBROKER_VERSION:?repository variable IBROKER_VERSION is required}"
+          : "${IBROKER_SHA256:?repository variable IBROKER_SHA256 is required}"
+          asset="ibroker_${IBROKER_VERSION#v}_linux_amd64"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/bin/ibroker" \
+            "https://github.com/leniva-ab/identity-broker/releases/download/${IBROKER_VERSION}/${asset}"
+          echo "${IBROKER_SHA256}  $RUNNER_TEMP/bin/ibroker" | sha256sum --check --strict -
+          chmod +x "$RUNNER_TEMP/bin/ibroker"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Validate policy
+        run: ibroker policy validate .
+      - name: Run policy tests
+        run: ibroker policy test .

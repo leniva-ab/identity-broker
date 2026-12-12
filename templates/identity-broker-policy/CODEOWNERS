@@ -1,0 +1,5 @@
+/policies/          @leniva-ab/platform-admins
+/apps/              @leniva-ab/platform-admins
+/tests/             @leniva-ab/platform-admins
+/.github/workflows/ @leniva-ab/platform-admins
+/CODEOWNERS         @leniva-ab/platform-admins

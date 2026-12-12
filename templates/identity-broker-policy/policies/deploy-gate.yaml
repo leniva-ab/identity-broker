@@ -1,0 +1,9 @@
+apiVersion: ibroker.policy/v1
+kind: RolePolicy
+role: deploy-gate
+rules:
+  - name: gate-production
+    targets:
+      - { id: 2000002, name: platform-app }
+    environments: [production]
+    permissions: { deployments: write, actions: read, checks: read }
