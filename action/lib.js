@@ -9,8 +9,32 @@ const SAFE_CLAIMS = [
   'runner_environment', 'run_id', 'run_attempt', 'actor',
 ];
 
+function escapeData(s) {
+  return String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+// Masks each line separately: the runner masks one line per command.
 function mask(value, out = process.stdout) {
-  out.write(`::add-mask::${value}\n`);
+  for (const line of String(value).split(/\r\n|\r|\n/)) {
+    if (line) out.write(`::add-mask::${escapeData(line)}\n`);
+  }
+}
+
+const TOKEN_RE = /^[\x21-\x7e]{1,4096}$/;
+const validToken = (t) => typeof t === 'string' && TOKEN_RE.test(t);
+
+function cleanText(v, max = 200) {
+  let s = String(v).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, max);
+  if (s.trimStart().startsWith('::')) s = `_${s}`;
+  return s;
+}
+
+function safeReason(r) {
+  return typeof r === 'string' && /^[A-Z0-9_]{1,64}$/.test(r) ? r : 'INVALID_REASON';
+}
+
+function safeAuditId(a) {
+  return typeof a === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(a) ? a : 'invalid';
 }
 
 function appendFile(path, line) {
@@ -52,6 +76,7 @@ async function requestIdToken(env, audience) {
   const url = `${base}&audience=${encodeURIComponent(audience)}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${tok}`, Accept: 'application/json' },
+    redirect: 'error',
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`OIDC token request failed: HTTP ${res.status}`);
@@ -68,7 +93,8 @@ async function exchange(url, idToken, body) {
       method: 'POST',
       headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: 'error',
+    signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
     return { status: 0, body: null, error: err };
@@ -87,7 +113,8 @@ async function revoke(apiUrl, token) {
     const res = await fetch(`${apiUrl.replace(/\/+$/, '')}/installation/token`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: 'error',
+    signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     return { ok: [204, 401, 404].includes(res.status), status: res.status };
   } catch (err) {
@@ -99,11 +126,11 @@ function safeClaims(jwt) {
   try {
     const payload = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
     const out = {};
-    for (const k of SAFE_CLAIMS) if (k in payload) out[k] = payload[k];
+    for (const k of SAFE_CLAIMS) if (k in payload) out[k] = cleanText(payload[k]);
     return out;
   } catch {
     return {};
   }
 }
 
-module.exports = { mask, appendFile, setOutput, input, checkBrokerUrl, requestIdToken, exchange, revoke, safeClaims, SAFE_CLAIMS };
+module.exports = { escapeData, validToken, cleanText, safeReason, safeAuditId, mask, appendFile, setOutput, input, checkBrokerUrl, requestIdToken, exchange, revoke, safeClaims, SAFE_CLAIMS };

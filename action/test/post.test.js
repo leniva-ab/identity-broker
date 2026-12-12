@@ -64,3 +64,13 @@ test('unreachable api warns but never fails', async () => {
   assert.equal(r.code, 0);
   assert.match(r.stdout, /::warning::/);
 });
+
+test('revoke does not follow redirects', async () => {
+  const other = await gh(204);
+  const g = await listen((rec, res) => { res.writeHead(307, { location: `${other.url}/installation/token` }); res.end(); });
+  try {
+    const r = await lib.revoke(g.url, 'x'.repeat(12));
+    assert.equal(r.ok, false);
+    assert.equal(other.reqs.length, 0);
+  } finally { await g.close(); await other.close(); }
+});

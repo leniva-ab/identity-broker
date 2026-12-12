@@ -2,20 +2,22 @@
 const lib = require('./lib');
 
 function fail(msg) {
-  console.log(`::error::${msg}`);
+  console.log(`::error::${lib.escapeData(msg)}`);
   process.exitCode = 1;
 }
 
 async function fresh(env, audience) {
   const idToken = await lib.requestIdToken(env, audience);
+  if (!lib.validToken(idToken)) throw new Error('OIDC token response was malformed');
   lib.mask(idToken);
   return idToken;
 }
 
 function printDenial(reason, auditId, idToken) {
-  console.log(`::error::ibroker denied: ${reason} (audit_id ${auditId})`);
-  console.log(`ibroker denied: ${reason} (audit_id ${auditId})`);
-  for (const [k, v] of Object.entries(lib.safeClaims(idToken))) console.log(`  ${k}: ${v}`);
+  const line = `ibroker denied: ${lib.safeReason(reason)} (audit_id ${lib.safeAuditId(auditId)})`;
+  console.log(`::error::${lib.escapeData(line)}`);
+  console.log(line);
+  for (const [k, v] of Object.entries(lib.safeClaims(idToken))) console.log(`  ${k}: ${lib.cleanText(v)}`);
 }
 
 async function run(env) {
@@ -46,13 +48,18 @@ async function run(env) {
     res = await lib.exchange(brokerUrl, idToken, body);
   }
 
-  if (res.status === 200 && res.body && typeof res.body.token === 'string' && res.body.token) {
+  if (res.status === 200 && res.body && !lib.validToken(res.body.token)) {
+    printDenial('BAD_RESPONSE', 'none', idToken);
+    process.exitCode = 1;
+    return;
+  }
+  if (res.status === 200 && res.body) {
     const token = res.body.token;
     lib.mask(token);
     if (env.GITHUB_OUTPUT) lib.setOutput(env.GITHUB_OUTPUT, 'token', token);
     if (env.GITHUB_STATE) {
-      lib.appendFile(env.GITHUB_STATE, `token=${token}`);
-      lib.appendFile(env.GITHUB_STATE, `api=${env.GITHUB_API_URL || 'https://api.github.com'}`);
+      lib.setOutput(env.GITHUB_STATE, 'token', token);
+      lib.setOutput(env.GITHUB_STATE, 'api', env.GITHUB_API_URL || 'https://api.github.com');
     }
     return;
   }

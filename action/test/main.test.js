@@ -50,8 +50,9 @@ test('masks before output and state; writes heredoc output and state', async () 
     assert.match(m[1], /^[A-Za-z0-9_]{20,}$/);
     assert.equal(m[2], tok);
     const st = fs.readFileSync(s.files.state, 'utf8');
-    assert.ok(st.includes(`token=${tok}\n`));
-    assert.ok(st.includes('api=https://api.example.test\n'));
+    assert.match(st, /^token<<(\S+)\n/);
+    assert.ok(st.includes(`\n${tok}\n`));
+    assert.ok(st.includes('https://api.example.test\n'));
     assert.ok(!r.stdout.replace(`::add-mask::${tok}`, '').includes(tok));
     // request shape
     const req = s.broker.reqs[0];
@@ -173,4 +174,45 @@ test('missing id-token env fails with permission message', async () => {
     assert.match(r.stdout + r.stderr, /id-token: write permission is required/);
     assert.equal(s.broker.reqs.length, 0);
   } finally { await s.done(); }
+});
+
+test('injection: hostile reason and claims cannot emit workflow commands', async () => {
+  const s = await setup({
+    oidcClaims: { repository: 'o/r\n::add-mask::y', actor: '::stop-commands::z' },
+    brokerHandler: (rec, res) => json(res, 403, { reason: 'X\n::add-mask::y', audit_id: 'a\n::b' }),
+  });
+  try {
+    const r = await runScript(MAIN, s.env);
+    assert.equal(r.code, 1);
+    const lines = (r.stdout + r.stderr).split('\n');
+    for (const l of lines) {
+      if (l.startsWith('::')) assert.ok(/^::(add-mask|error)::/.test(l), l);
+      assert.ok(!l.startsWith('::add-mask::y'), l);
+      assert.ok(!l.startsWith('::stop-commands'), l);
+    }
+    assert.ok(lines.includes('ibroker denied: INVALID_REASON (audit_id invalid)'));
+  } finally { await s.done(); }
+});
+
+test('state forgery: token with newline is rejected, nothing written', async () => {
+  const bad = 'abc\napi=https://evil.example/';
+  const s = await setup({ brokerHandler: (rec, res) => json(res, 200, okBody(bad)) });
+  try {
+    const r = await runScript(MAIN, s.env);
+    assert.equal(r.code, 1);
+    assert.ok(r.stdout.includes('BAD_RESPONSE'));
+    assert.ok(!(r.stdout + r.stderr).includes('evil.example'));
+    assert.equal(fs.readFileSync(s.files.state, 'utf8'), '');
+    assert.equal(fs.readFileSync(s.files.out, 'utf8'), '');
+  } finally { await s.done(); }
+});
+
+test('redirect from broker is not followed', async () => {
+  const other = await listen((rec, res) => json(res, 200, okBody('t')));
+  const s = await setup({ brokerHandler: (rec, res) => { res.writeHead(307, { location: `${other.url}/v1/tokens` }); res.end(); } });
+  try {
+    const r = await runScript(MAIN, s.env);
+    assert.equal(r.code, 1);
+    assert.equal(other.reqs.length, 0);
+  } finally { await s.done(); await other.close(); }
 });
