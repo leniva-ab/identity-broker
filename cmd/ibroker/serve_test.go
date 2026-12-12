@@ -72,6 +72,8 @@ func TestServeRejectsBadBundle(t *testing.T) {
 
 func TestServeAWSNeedsAWSSection(t *testing.T) {
 	bp, sha := buildBundle(t)
+	t.Setenv("AWS_CA_BUNDLE", "")
+	t.Setenv("AWS_ENDPOINT_URL", "")
 	t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
 	code, _, errs := exec("serve")
 	if code != 1 || !strings.Contains(errs, "aws.") || !strings.Contains(errs, "required") {
@@ -79,23 +81,42 @@ func TestServeAWSNeedsAWSSection(t *testing.T) {
 	}
 }
 
-func TestServeAWSRefusesEndpointOverride(t *testing.T) {
+func TestServeAWSRefusesEndpointEnv(t *testing.T) {
 	bp, sha := buildBundle(t)
 	for _, env := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_DYNAMODB"} {
-		t.Run(env, func(t *testing.T) {
-			t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
-			t.Setenv(env, "https://127.0.0.1:1")
-			code, _, errs := exec("serve")
-			if code != 1 || !strings.Contains(errs, env) || !strings.Contains(errs, "refusing") {
-				t.Fatalf("code=%d err=%q", code, errs)
-			}
-			// With the explicit opt-in the guard passes and the next check (aws section) speaks.
-			t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
-			code, _, errs = exec("serve")
-			if code != 1 || strings.Contains(errs, "refusing") || !strings.Contains(errs, "aws.region") {
-				t.Fatalf("with opt-in: code=%d err=%q", code, errs)
-			}
-		})
+		for _, optIn := range []string{"", "1"} {
+			t.Run(env+"/optin="+optIn, func(t *testing.T) {
+				t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
+				t.Setenv(env, "https://127.0.0.1:1")
+				t.Setenv("IBROKER_ALLOW_EMULATOR", optIn)
+				code, _, errs := exec("serve")
+				// The opt-in must not make an env-only endpoint acceptable: other services
+				// would fall back to the default credential chain, i.e. real AWS.
+				if code != 1 || !strings.Contains(errs, env) || !strings.Contains(errs, "refusing") {
+					t.Fatalf("code=%d err=%q", code, errs)
+				}
+			})
+		}
+	}
+}
+
+func TestServeAWSOptInNeedsEndpoint(t *testing.T) {
+	bp, sha := buildBundle(t)
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
+	t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "needs aws.endpoint") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestServeAWSRefusesCABundle(t *testing.T) {
+	bp, sha := buildBundle(t)
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "aws", bp, sha))
+	t.Setenv("AWS_CA_BUNDLE", "ca.pem")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "AWS_CA_BUNDLE") || !strings.Contains(errs, "refusing") {
+		t.Fatalf("code=%d err=%q", code, errs)
 	}
 }
 

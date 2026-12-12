@@ -12,6 +12,7 @@ import (
 
 	"cloud.google.com/go/logging"
 	"cloud.google.com/go/logging/apiv2/loggingpb"
+	"github.com/leniva-ab/identity-broker/internal/contracttest"
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"google.golang.org/api/option"
 	mrpb "google.golang.org/genproto/googleapis/api/monitoredres"
@@ -146,4 +147,29 @@ func TestWriteKeepsOrder_FakeServer(t *testing.T) {
 			t.Fatalf("entry %d id=%q", i, got)
 		}
 	}
+}
+
+// TestAuditContract_FakeServer runs the shared suite against the fake; real API only in Phase 3.
+func TestAuditContract_FakeServer(t *testing.T) {
+	contracttest.RunAuditLog(t, func(t *testing.T) (core.AuditLog, func() []core.AuditRecord) {
+		f, c := newFake(t)
+		read := func() []core.AuditRecord {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var recs []core.AuditRecord
+			for _, e := range f.entries {
+				raw, err := protojson.Marshal(e.GetJsonPayload())
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := contracttest.DecodeAuditRecord(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recs = append(recs, r)
+			}
+			return recs
+		}
+		return NewWithClient(c, "ibroker-audit", noDetect), read
+	})
 }

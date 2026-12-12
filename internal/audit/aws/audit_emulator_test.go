@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	auditaws "github.com/leniva-ab/identity-broker/internal/audit/aws"
 	"github.com/leniva-ab/identity-broker/internal/awsx/emutest"
+	"github.com/leniva-ab/identity-broker/internal/contracttest"
 	"github.com/leniva-ab/identity-broker/internal/core"
 )
 
@@ -77,4 +78,29 @@ func TestWriteErrorIsReturned_Emulator(t *testing.T) {
 	if err := a.Write(context.Background(), core.AuditRecord{ID: "x"}); err == nil {
 		t.Fatal("writing to a missing stream must fail, not be dropped")
 	}
+}
+
+// TestAuditContract_Emulator runs the shared suite, so Claims and Detail round trip too.
+func TestAuditContract_Emulator(t *testing.T) {
+	contracttest.RunAuditLog(t, func(t *testing.T) (core.AuditLog, func() []core.AuditRecord) {
+		c, group, stream := setup(t)
+		read := func() []core.AuditRecord {
+			out, err := c.GetLogEvents(t.Context(), &cloudwatchlogs.GetLogEventsInput{
+				LogGroupName: &group, LogStreamName: &stream, StartFromHead: aws.Bool(true),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recs []core.AuditRecord
+			for _, e := range out.Events {
+				r, err := contracttest.DecodeAuditRecord([]byte(*e.Message))
+				if err != nil {
+					t.Fatal(err)
+				}
+				recs = append(recs, r)
+			}
+			return recs
+		}
+		return auditaws.New(emutest.Config(t), group, stream), read
+	})
 }

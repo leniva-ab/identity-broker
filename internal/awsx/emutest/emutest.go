@@ -6,6 +6,7 @@ package emutest
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -24,8 +25,14 @@ func Endpoint(t testing.TB) string {
 	if ep == "" {
 		t.Fatal("IBROKER_TEST_AWS_ENDPOINT is not set; run through make test-emulators-aws")
 	}
-	if !strings.HasPrefix(ep, "https://127.0.0.1:") {
+	u, err := url.Parse(ep)
+	if err != nil || u.Scheme != "https" || u.User != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") {
 		t.Fatalf("endpoint %q is not the loopback emulator", ep)
+	}
+	for _, kv := range os.Environ() {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "AWS_ENDPOINT_URL") && v != "" {
+			t.Fatalf("%s must be unset in emulator tests", k)
+		}
 	}
 	for k, want := range map[string]string{"AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null"} {
 		if os.Getenv(k) != want {

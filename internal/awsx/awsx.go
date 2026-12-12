@@ -24,21 +24,31 @@ func NewConfig(ctx context.Context, region, endpoint string) (aws.Config, error)
 	if region == "" {
 		return aws.Config{}, errors.New("aws region is required")
 	}
-	opts := []func(*config.LoadOptions) error{config.WithRegion(region)}
-	if endpoint != "" {
-		id, secret, err := randomKeyPair()
+	if endpoint == "" {
+		cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
 		if err != nil {
-			return aws.Config{}, err
+			return aws.Config{}, fmt.Errorf("aws config: %w", err)
 		}
-		opts = append(opts, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(id, secret, "")))
+		return cfg, nil
 	}
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
+	id, secret, err := randomKeyPair()
+	if err != nil {
+		return aws.Config{}, err
+	}
+	// An emulator config must not inherit anything ambient: no shared files (profiles can carry
+	// real credentials and endpoint_url) and no env or profile endpoint overrides, which the
+	// clients would otherwise prefer over BaseEndpoint.
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion(region),
+		config.WithSharedConfigFiles([]string{}),
+		config.WithSharedCredentialsFiles([]string{}),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(id, secret, "")),
+	)
 	if err != nil {
 		return aws.Config{}, fmt.Errorf("aws config: %w", err)
 	}
-	if endpoint != "" {
-		cfg.BaseEndpoint = aws.String(endpoint)
-	}
+	cfg.ConfigSources = nil
+	cfg.BaseEndpoint = aws.String(endpoint)
 	return cfg, nil
 }
 

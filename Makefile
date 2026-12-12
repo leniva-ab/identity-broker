@@ -47,7 +47,7 @@ test-emulators-aws:
 	$(COMPOSE) up -d --build --wait --wait-timeout 300 aws
 	@status=0; { mkdir -p bin && \
 	$(COMPOSE) cp aws:/home/emulator/.aws/emulator/$(AWS_EMULATOR_PORT)/ca.pem bin/aws-emulator-ca.pem && \
-	env -u AWS_PROFILE -u AWS_SESSION_TOKEN AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+	env -u AWS_PROFILE -u AWS_SESSION_TOKEN $$(env | cut -d= -f1 | grep '^AWS_ENDPOINT_URL' | sed 's/^/-u /') AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
 	  AWS_ACCESS_KEY_ID="$$(openssl rand -hex 10)" AWS_SECRET_ACCESS_KEY="$$(openssl rand -hex 20)" \
 	  AWS_CA_BUNDLE="$(CURDIR)/bin/aws-emulator-ca.pem" IBROKER_TEST_AWS_ENDPOINT=https://127.0.0.1:$(AWS_EMULATOR_PORT) \
 	  go test -race -tags emulator -count=1 ./internal/store/dynamodb/... ./internal/custody/awskms/... ./internal/secrets/awssm/... ./internal/audit/aws/...; } || status=$$?; \

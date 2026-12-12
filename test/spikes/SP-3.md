@@ -5,14 +5,13 @@ Date: 2026-12-12. Test: `TestSP3KMSImportSign` in `internal/custody/awskms/sp3_e
 
 ## Verdict
 
-PASS for the KMS part: the emulator creates an `EXTERNAL` RSA_2048 key, hands out import
-parameters, imports an externally generated RSA 2048 key (`RSA_AES_KEY_WRAP_SHA_256`), and signs a
-digest with `RSASSA_PKCS1_V1_5_SHA_256`. The signature verifies with Go `crypto/rsa` against
-the public half of the key we generated. Real AWS custody is therefore emulator-verified, not
-"fake only". Floci was not needed.
+PASS (KMS import/sign). Lambda behind API Gateway: OPEN (to be attempted in Task 23 compose e2e).
 
-Not covered here: "Lambda behind API Gateway" (the second half of SP-3 in SPEC section 17.3) belongs
-to the Lambda task. SP-2 itself (real AWS KMS) stays unverified, as the spec says.
+The emulator creates an `EXTERNAL` RSA_2048 key, hands out import parameters, imports an
+externally generated RSA 2048 key (`RSA_AES_KEY_WRAP_SHA_256`), and signs a digest with
+`RSASSA_PKCS1_V1_5_SHA_256`. The signature verifies with Go `crypto/rsa` against the public half of
+the key we generated. AWS custody is therefore emulator-verified, not "fake only". Floci was not
+needed. SP-2 itself (real AWS KMS) stays unverified, as the spec says.
 
 ## Emulator
 

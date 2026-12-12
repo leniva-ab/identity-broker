@@ -89,25 +89,34 @@ func buildGCP(ctx context.Context, g config.GCPConfig) (Adapters, error) {
 	return Adapters{Custody: kc, Store: st, Audit: au, Secrets: sm}, nil
 }
 
-// checkNoAWSEndpoint stops a production start that would send AWS calls to a custom endpoint.
-func checkNoAWSEndpoint(a config.AWSConfig) error {
+// checkAWSEndpoint keeps a production start away from emulators and keeps an emulator start
+// away from real AWS. Endpoint env vars are refused in every mode: an emulator is selected only
+// by aws.endpoint (with the opt-in), so no service can silently fall back to the default
+// credential chain.
+func checkAWSEndpoint(a config.AWSConfig) error {
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AWS_ENDPOINT_URL") && v != "" {
+			return fmt.Errorf("%s is set; refusing to start: set aws.endpoint in the config instead", k)
+		}
+	}
 	if os.Getenv("IBROKER_ALLOW_EMULATOR") == "1" {
+		if a.Endpoint == "" {
+			return errors.New("IBROKER_ALLOW_EMULATOR=1 needs aws.endpoint; refusing to use the default AWS credential chain")
+		}
 		return nil
 	}
 	if a.Endpoint != "" {
 		return errors.New("aws.endpoint is set; refusing to use an emulator on aws (set IBROKER_ALLOW_EMULATOR=1 to allow)")
 	}
-	for _, kv := range os.Environ() {
-		k, v, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "AWS_ENDPOINT_URL") && v != "" {
-			return fmt.Errorf("%s is set; refusing to use an emulator on aws (set IBROKER_ALLOW_EMULATOR=1 to allow)", k)
-		}
+	if os.Getenv("AWS_CA_BUNDLE") != "" {
+		return errors.New("AWS_CA_BUNDLE is set; refusing to use an emulator CA on aws (set IBROKER_ALLOW_EMULATOR=1 to allow)")
 	}
 	return nil
 }
 
 func buildAWS(ctx context.Context, a config.AWSConfig) (Adapters, error) {
-	if err := checkNoAWSEndpoint(a); err != nil {
+	if err := checkAWSEndpoint(a); err != nil {
 		return Adapters{}, err
 	}
 	for _, f := range []struct{ name, v string }{{"aws.region", a.Region}, {"aws.table", a.Table}, {"aws.log_group", a.LogGroup}} {
