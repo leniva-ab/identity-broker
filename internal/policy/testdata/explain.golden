@@ -1,0 +1,2 @@
+rule release-from-main: fails environment (want production-release, got staging)
+rule release-from-tag: fails ref (want refs/tags/v*, got refs/heads/main)

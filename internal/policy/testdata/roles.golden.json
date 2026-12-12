@@ -1,0 +1,104 @@
+{
+  "owner_id": 9000001,
+  "roles": [
+    {
+      "role": "deploy-gate",
+      "app_name": "leniva-ab-deploy-gate",
+      "permissions": {
+        "actions": "read",
+        "checks": "read",
+        "deployments": "write",
+        "metadata": "read"
+      },
+      "events": [
+        "deployment_protection_rule"
+      ]
+    },
+    {
+      "role": "deps-approve",
+      "app_name": "leniva-ab-deps-approve",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "events": [
+        "pull_request"
+      ]
+    },
+    {
+      "role": "deps-merge",
+      "app_name": "leniva-ab-deps-merge",
+      "permissions": {
+        "contents": "write",
+        "metadata": "read",
+        "pull_requests": "write"
+      },
+      "events": []
+    },
+    {
+      "role": "governance",
+      "app_name": "leniva-ab-governance",
+      "permissions": {
+        "checks": "write",
+        "contents": "read",
+        "metadata": "read",
+        "pull_requests": "read",
+        "statuses": "write"
+      },
+      "events": []
+    },
+    {
+      "role": "org-admin",
+      "app_name": "leniva-ab-org-admin",
+      "permissions": {
+        "administration": "write",
+        "contents": "write",
+        "metadata": "read",
+        "workflows": "write"
+      },
+      "events": [
+        "repository_ruleset",
+        "installation_repositories"
+      ]
+    },
+    {
+      "role": "pr-author",
+      "app_name": "leniva-ab-pr-author",
+      "permissions": {
+        "contents": "write",
+        "metadata": "read",
+        "pull_requests": "write",
+        "workflows": "write"
+      },
+      "events": []
+    },
+    {
+      "role": "reader",
+      "app_name": "leniva-ab-reader",
+      "permissions": {
+        "contents": "read",
+        "metadata": "read"
+      },
+      "events": []
+    },
+    {
+      "role": "release",
+      "app_name": "leniva-ab-release",
+      "permissions": {
+        "contents": "write",
+        "metadata": "read"
+      },
+      "events": []
+    },
+    {
+      "role": "reporter",
+      "app_name": "leniva-ab-reporter",
+      "permissions": {
+        "contents": "write",
+        "metadata": "read"
+      },
+      "events": []
+    }
+  ]
+}
