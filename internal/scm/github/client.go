@@ -179,11 +179,63 @@ func nextLink(h string) string {
 	return ""
 }
 
+// validSegment rejects what could change the request path: empty, dot
+// segments, slashes and control characters.
+func validSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for _, r := range s {
+		if r == '/' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // repoPath validates owner/name and escapes each part.
 func repoPath(full string) (string, error) {
 	owner, name, ok := strings.Cut(full, "/")
-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+	if !ok || !validSegment(owner) || !validSegment(name) {
 		return "", errors.New("github: invalid repository name")
 	}
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name), nil
+}
+
+func validID(n int64) error {
+	if n <= 0 {
+		return errors.New("github: id must be positive")
+	}
+	return nil
+}
+
+// validRef rejects names git check-ref-format would reject.
+func validRef(ref string) bool {
+	if ref == "" || ref == "@" || ref[0] == '-' || strings.HasSuffix(ref, "/") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
+		return false
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(" ~^:?*[\\", r) {
+			return false
+		}
+	}
+	for seg := range strings.SplitSeq(ref, "/") {
+		if seg == "" || seg[0] == '.' || strings.HasSuffix(seg, ".lock") || strings.HasSuffix(seg, ".") {
+			return false
+		}
+	}
+	return true
+}
+
+func validSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }

@@ -39,10 +39,10 @@ func TestListPRFilesPaginates(t *testing.T) {
 	}
 }
 
-func TestListPRFilesOver3000Errors(t *testing.T) {
+func TestListPRFilesAtGitHubCapErrors(t *testing.T) {
 	e := setup(t)
 	tok := e.instToken(t)
-	files := make([]core.PRFile, 3001)
+	files := make([]core.PRFile, 3000)
 	e.fake.AddPR("o/r", core.PullRequest{Number: 1}, files, nil)
 	if _, err := e.c.ListPRFiles(context.Background(), tok, "o/r", 1); err == nil {
 		t.Fatal("want error")

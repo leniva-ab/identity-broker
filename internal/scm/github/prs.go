@@ -13,10 +13,13 @@ import (
 
 var _ core.PRAPI = (*Client)(nil)
 
-// maxPRFiles is GitHub's cap on the files endpoint; beyond it the list is truncated.
+// maxPRFiles is GitHub's cap (a list this long may be truncated) on the files endpoint; beyond it the list is truncated.
 const maxPRFiles = 3000
 
 func (c *Client) GetPullRequest(ctx context.Context, token, repoFullName string, number int) (core.PullRequest, error) {
+	if err := validID(int64(number)); err != nil {
+		return core.PullRequest{}, err
+	}
 	rp, err := repoPath(repoFullName)
 	if err != nil {
 		return core.PullRequest{}, err
@@ -50,6 +53,9 @@ func (c *Client) GetPullRequest(ctx context.Context, token, repoFullName string,
 }
 
 func (c *Client) ListPRFiles(ctx context.Context, token, repoFullName string, number int) ([]core.PRFile, error) {
+	if err := validID(int64(number)); err != nil {
+		return nil, err
+	}
 	rp, err := repoPath(repoFullName)
 	if err != nil {
 		return nil, err
@@ -67,8 +73,8 @@ func (c *Client) ListPRFiles(ctx context.Context, token, repoFullName string, nu
 		for _, f := range page {
 			files = append(files, core.PRFile{Filename: f.Filename, Status: f.Status, Patch: f.Patch})
 		}
-		if len(files) > maxPRFiles {
-			return errors.New("github: pull request has more than 3000 files")
+		if len(files) >= maxPRFiles {
+			return errors.New("github: pull request files list may be truncated (3000 or more)")
 		}
 		return nil
 	})
@@ -79,6 +85,9 @@ func (c *Client) ListPRFiles(ctx context.Context, token, repoFullName string, nu
 }
 
 func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName string, number int) ([]int64, error) {
+	if err := validID(int64(number)); err != nil {
+		return nil, err
+	}
 	rp, err := repoPath(repoFullName)
 	if err != nil {
 		return nil, err
@@ -108,6 +117,9 @@ func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName 
 }
 
 func (c *Client) Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error {
+	if err := validID(int64(number)); err != nil {
+		return err
+	}
 	rp, err := repoPath(repoFullName)
 	if err != nil {
 		return err

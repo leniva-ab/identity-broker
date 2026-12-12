@@ -21,7 +21,10 @@ import (
 	fakegh "github.com/leniva-ab/identity-broker/test/fakes/github"
 )
 
-const appID = 99
+const (
+	appID   = 99
+	testSHA = "0123456789abcdef0123456789abcdef01234567"
+)
 
 var _ core.SCM = (*github.Client)(nil)
 
@@ -58,7 +61,8 @@ func setup(t *testing.T) env {
 // instToken mints a real installation token through the adapter.
 func (e env) instToken(t *testing.T) string {
 	t.Helper()
-	e.fake.AddInstallation(1, 10)
+	e.fake.AddInstallation(appID, 1, 10)
+	e.fake.AddRepo(1, core.Repo{ID: 1, OwnerID: 10, Name: "r", FullName: "o/r"})
 	tok, err := e.c.MintToken(context.Background(), e.jwt, 1, []int64{1}, core.Permissions{"contents": "read"})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +78,7 @@ func TestHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := github.New(srv.URL, srv.Client())
-	if _, err := c.CheckRuns(context.Background(), "tkn", "o/r", "abc"); err != nil {
+	if _, err := c.CheckRuns(context.Background(), "tkn", "o/r", testSHA); err != nil {
 		t.Fatal(err)
 	}
 	for k, v := range map[string]string{
@@ -89,7 +93,7 @@ func TestHeaders(t *testing.T) {
 func TestFindInstallation(t *testing.T) {
 	e := setup(t)
 	for i := int64(1); i <= 250; i++ {
-		e.fake.AddInstallation(1000+i, 5000+i)
+		e.fake.AddInstallation(appID, 1000+i, 5000+i)
 	}
 	id, err := e.c.FindInstallation(context.Background(), e.jwt, 5250)
 	if err != nil || id != 1250 {
@@ -125,7 +129,7 @@ func TestFindInstallationRefusesOffHostNextLink(t *testing.T) {
 
 func TestInstallationReposMetadataOnlyAndRevoked(t *testing.T) {
 	e := setup(t)
-	e.fake.AddInstallation(7, 10)
+	e.fake.AddInstallation(appID, 7, 10)
 	for i := int64(1); i <= 130; i++ {
 		e.fake.AddRepo(7, core.Repo{ID: i, OwnerID: 10, Name: fmt.Sprintf("r%d", i), FullName: fmt.Sprintf("o/r%d", i)})
 	}
@@ -149,7 +153,7 @@ func TestInstallationReposMetadataOnlyAndRevoked(t *testing.T) {
 
 func TestInstallationReposRevokesOnError(t *testing.T) {
 	e := setup(t)
-	e.fake.AddInstallation(7, 10)
+	e.fake.AddInstallation(appID, 7, 10)
 	e.fake.FailNext("/installation/repositories", 500)
 	if _, err := e.c.InstallationRepos(context.Background(), e.jwt, 7); !errors.Is(err, core.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
@@ -162,7 +166,9 @@ func TestInstallationReposRevokesOnError(t *testing.T) {
 
 func TestMintTokenRequestShape(t *testing.T) {
 	e := setup(t)
-	e.fake.AddInstallation(7, 10)
+	e.fake.AddInstallation(appID, 7, 10)
+	e.fake.AddRepo(7, core.Repo{ID: 3, OwnerID: 10, Name: "a", FullName: "o/a"})
+	e.fake.AddRepo(7, core.Repo{ID: 4, OwnerID: 10, Name: "b", FullName: "o/b"})
 	want := core.Permissions{"contents": "write", "pull_requests": "read"}
 	tok, err := e.c.MintToken(context.Background(), e.jwt, 7, []int64{3, 4}, want)
 	if err != nil {
@@ -188,7 +194,7 @@ func TestMintTokenRequestShape(t *testing.T) {
 
 func TestMintTokenRefusesEmptyRepoList(t *testing.T) {
 	e := setup(t)
-	e.fake.AddInstallation(7, 10)
+	e.fake.AddInstallation(appID, 7, 10)
 	if _, err := e.c.MintToken(context.Background(), e.jwt, 7, nil, core.Permissions{"contents": "read"}); err == nil {
 		t.Fatal("want error")
 	}
@@ -197,9 +203,89 @@ func TestMintTokenRefusesEmptyRepoList(t *testing.T) {
 	}
 }
 
+func TestMintTokenRefusesEmptyPermissions(t *testing.T) {
+	e := setup(t)
+	e.fake.AddInstallation(appID, 7, 10)
+	e.fake.AddRepo(7, core.Repo{ID: 3, OwnerID: 10, Name: "a", FullName: "o/a"})
+	for _, p := range []core.Permissions{nil, {}} {
+		if _, err := e.c.MintToken(context.Background(), e.jwt, 7, []int64{3}, p); err == nil {
+			t.Fatalf("accepted %v", p)
+		}
+	}
+	if len(e.fake.Requests()) != 0 {
+		t.Fatal("request sent")
+	}
+}
+
+func TestInvalidIDsAndNamesSendNothing(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	before := len(e.fake.Requests())
+	ctx := context.Background()
+	sha := strings.Repeat("a", 40)
+	var errs []error
+	add := func(err error) { errs = append(errs, err) }
+	_, err := e.c.MintToken(ctx, e.jwt, 0, []int64{1}, core.Permissions{"contents": "read"})
+	add(err)
+	_, err = e.c.MintToken(ctx, e.jwt, -1, []int64{1}, core.Permissions{"contents": "read"})
+	add(err)
+	_, err = e.c.InstallationRepos(ctx, e.jwt, 0)
+	add(err)
+	for _, n := range []int{0, -3} {
+		_, err = e.c.GetPullRequest(ctx, tok, "o/r", n)
+		add(err)
+		_, err = e.c.ListPRFiles(ctx, tok, "o/r", n)
+		add(err)
+		_, err = e.c.ListPRCommitAuthorIDs(ctx, tok, "o/r", n)
+		add(err)
+		add(e.c.Approve(ctx, tok, "o/r", n, sha))
+	}
+	for _, repo := range []string{"", "o", "o/", "/r", "../r", "o/..", "./r", "o/.", "o/r/x", "o/r\x00", "o\n/r"} {
+		_, err = e.c.GetPullRequest(ctx, tok, repo, 1)
+		add(err)
+	}
+	_, err = e.c.GetOrgRuleset(ctx, tok, "..", 1)
+	add(err)
+	_, err = e.c.GetOrgRuleset(ctx, tok, "a/b", 1)
+	add(err)
+	_, err = e.c.GetOrgRuleset(ctx, tok, ".", 1)
+	add(err)
+	_, err = e.c.GetOrgRuleset(ctx, tok, "acme", 0)
+	add(err)
+	_, err = e.c.GetRepoRuleset(ctx, tok, "o/r", -1)
+	add(err)
+	for _, ref := range []string{"", "-x", "a//b", "a/../b", "..", "a/", "x.lock", "a/x.lock/b", "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a\x01b", ".hidden", "a@{b", "@", "a."} {
+		_, err = e.c.RefProtected(ctx, tok, "o/r", ref)
+		add(err)
+	}
+	for _, s := range []string{"", "abc", strings.Repeat("A", 40), strings.Repeat("a", 41), strings.Repeat("g", 40), "../x", strings.Repeat("a", 39) + "/"} {
+		_, err = e.c.CheckRuns(ctx, tok, "o/r", s)
+		add(err)
+	}
+	for i, err := range errs {
+		if err == nil {
+			t.Errorf("case %d accepted", i)
+		}
+	}
+	if got := len(e.fake.Requests()); got != before {
+		t.Fatalf("%d requests sent", got-before)
+	}
+}
+
+func TestRefProtectedAcceptsNormalNames(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	e.fake.SetRules("o/r", "release/v1.2-rc", []string{"deletion"})
+	got, err := e.c.RefProtected(context.Background(), tok, "o/r", "release/v1.2-rc")
+	if err != nil || !got {
+		t.Fatalf("got %v %v", got, err)
+	}
+}
+
 func TestMintTokenBadJWT(t *testing.T) {
 	e := setup(t)
-	e.fake.AddInstallation(7, 10)
+	e.fake.AddInstallation(appID, 7, 10)
+	e.fake.AddRepo(7, core.Repo{ID: 1, OwnerID: 10, Name: "a", FullName: "o/a"})
 	_, err := e.c.MintToken(context.Background(), "bad.jwt.x", 7, []int64{1}, core.Permissions{"contents": "read"})
 	if err == nil || errors.Is(err, core.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
@@ -223,8 +309,8 @@ func TestUnavailableMapping(t *testing.T) {
 	e := setup(t)
 	tok := e.instToken(t)
 	ctx := context.Background()
-	call := func() error { _, err := e.c.CheckRuns(ctx, tok, "o/r", "abc"); return err }
-	path := "/repos/o/r/commits/abc/check-runs"
+	call := func() error { _, err := e.c.CheckRuns(ctx, tok, "o/r", testSHA); return err }
+	path := "/repos/o/r/commits/" + testSHA + "/check-runs"
 
 	for _, st := range []int{500, 502, 503, 429} {
 		e.fake.FailNext(path, st)
@@ -249,12 +335,12 @@ func TestUnavailableMapping(t *testing.T) {
 	// A cancelled context and a dead server are transport errors.
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := e.c.CheckRuns(cctx, tok, "o/r", "abc"); !errors.Is(err, core.ErrUnavailable) {
+	if _, err := e.c.CheckRuns(cctx, tok, "o/r", testSHA); !errors.Is(err, core.ErrUnavailable) {
 		t.Errorf("cancelled: err = %v", err)
 	}
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
-	if _, err := github.New(dead.URL, http.DefaultClient).CheckRuns(ctx, tok, "o/r", "abc"); !errors.Is(err, core.ErrUnavailable) {
+	if _, err := github.New(dead.URL, http.DefaultClient).CheckRuns(ctx, tok, "o/r", testSHA); !errors.Is(err, core.ErrUnavailable) {
 		t.Errorf("dead server: err = %v", err)
 	}
 }
@@ -269,7 +355,7 @@ func TestOversizedBodyRejected(t *testing.T) {
 		fmt.Fprint(w, `]}`)
 	}))
 	defer srv.Close()
-	if _, err := github.New(srv.URL, srv.Client()).CheckRuns(context.Background(), "t", "o/r", "abc"); err == nil {
+	if _, err := github.New(srv.URL, srv.Client()).CheckRuns(context.Background(), "t", "o/r", testSHA); err == nil {
 		t.Fatal("want error")
 	}
 }

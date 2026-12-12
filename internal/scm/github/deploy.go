@@ -19,8 +19,8 @@ func (c *Client) RefProtected(ctx context.Context, token, repoFullName, branch s
 	if err != nil {
 		return false, err
 	}
-	if branch == "" {
-		return false, errors.New("github: empty branch")
+	if !validRef(branch) {
+		return false, errors.New("github: invalid branch name")
 	}
 	protected := false
 	err = c.paged(ctx, rp+"/rules/branches/"+escapeRef(branch)+"?per_page=100", token, func(body json.RawMessage) error {
@@ -61,6 +61,9 @@ func (c *Client) CheckRuns(ctx context.Context, token, repoFullName, sha string)
 	rp, err := repoPath(repoFullName)
 	if err != nil {
 		return nil, err
+	}
+	if !validSHA(sha) {
+		return nil, errors.New("github: invalid commit sha")
 	}
 	var runs []core.CheckRun
 	err = c.paged(ctx, rp+"/commits/"+url.PathEscape(sha)+"/check-runs?per_page=100", token, func(body json.RawMessage) error {

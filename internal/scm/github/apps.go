@@ -85,12 +85,19 @@ func (c *Client) MintToken(ctx context.Context, appJWT string, installationID in
 	if len(repoIDs) == 0 {
 		return core.Token{}, errors.New("github: mint requires at least one repository id")
 	}
+	if len(p) == 0 {
+		// GitHub reads empty permissions as every permission of the installation.
+		return core.Token{}, errors.New("github: mint requires explicit permissions")
+	}
 	return c.mint(ctx, appJWT, installationID, repoIDs, p)
 }
 
 func (c *Client) mint(ctx context.Context, appJWT string, installationID int64, repoIDs []int64, p core.Permissions) (core.Token, error) {
 	if c.base == nil {
 		return core.Token{}, errors.New("github: invalid base url")
+	}
+	if err := validID(installationID); err != nil {
+		return core.Token{}, err
 	}
 	body := struct {
 		RepositoryIDs []int64           `json:"repository_ids,omitempty"`

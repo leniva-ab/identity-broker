@@ -17,7 +17,7 @@ func TestRefProtectedRules(t *testing.T) {
 		want  bool
 	}{
 		"none":             {nil, false},
-		"only unrelated":   {[]string{"required_linear_history", "creation"}, false},
+		"only-unrelated":   {[]string{"required_linear_history", "creation"}, false},
 		"deletion":         {[]string{"deletion"}, true},
 		"non_fast_forward": {[]string{"creation", "non_fast_forward"}, true},
 		"pull_request":     {[]string{"pull_request"}, true},
@@ -39,8 +39,8 @@ func TestCheckRuns(t *testing.T) {
 		{Name: "ci", Status: "completed", Conclusion: "success", AppID: 15368},
 		{Name: "lint", Status: "in_progress", AppID: 15368},
 	}
-	e.fake.SetCheckRuns("o/r", "abc", want)
-	got, err := e.c.CheckRuns(context.Background(), tok, "o/r", "abc")
+	e.fake.SetCheckRuns("o/r", testSHA, want)
+	got, err := e.c.CheckRuns(context.Background(), tok, "o/r", testSHA)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v err %v", got, err)
 	}

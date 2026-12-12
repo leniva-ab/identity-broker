@@ -12,8 +12,11 @@ import (
 var _ core.RulesetAPI = (*Client)(nil)
 
 func (c *Client) GetOrgRuleset(ctx context.Context, token, org string, id int64) ([]core.BypassActor, error) {
-	if org == "" {
+	if !validSegment(org) {
 		return nil, errors.New("github: empty org")
+	}
+	if err := validID(id); err != nil {
+		return nil, err
 	}
 	return c.ruleset(ctx, token, fmt.Sprintf("/orgs/%s/rulesets/%d", url.PathEscape(org), id))
 }
@@ -21,6 +24,9 @@ func (c *Client) GetOrgRuleset(ctx context.Context, token, org string, id int64)
 func (c *Client) GetRepoRuleset(ctx context.Context, token, repoFullName string, id int64) ([]core.BypassActor, error) {
 	rp, err := repoPath(repoFullName)
 	if err != nil {
+		return nil, err
+	}
+	if err := validID(id); err != nil {
 		return nil, err
 	}
 	return c.ruleset(ctx, token, fmt.Sprintf("%s/rulesets/%d", rp, id))

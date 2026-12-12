@@ -3,6 +3,7 @@
 package github
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,12 +32,19 @@ type Request struct {
 	Body         any
 }
 
-type installation struct{ id, ownerID int64 }
+type installation struct{ appID, id, ownerID int64 }
 
 type issued struct {
-	live    bool
-	expires time.Time
+	live           bool
+	expires        time.Time
+	installationID int64
+	repoIDs        []int64 // nil = every repository of the installation
 }
+
+type appCtxKey struct{}
+
+// maxFiles mirrors GitHub, which truncates the pull request files list.
+const maxFiles = 3000
 
 type pullRequest struct {
 	pr      core.PullRequest
@@ -93,10 +102,11 @@ func (s *Server) TrustAppKey(appID int64, pub *rsa.PublicKey) {
 	s.keys[appID] = pub
 }
 
-func (s *Server) AddInstallation(id, ownerID int64) {
+// AddInstallation registers an installation of App appID on account ownerID.
+func (s *Server) AddInstallation(appID, installationID, ownerID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.installs = append(s.installs, installation{id, ownerID})
+	s.installs = append(s.installs, installation{appID, installationID, ownerID})
 }
 
 // AddRepo makes r visible to the installation.
@@ -258,11 +268,12 @@ func bearer(r *http.Request) string {
 
 func (s *Server) appAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.verifyJWT(bearer(r)) {
+		appID, ok := s.verifyJWT(bearer(r))
+		if !ok {
 			http.Error(w, "bad credentials", http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		next(w, r.WithContext(context.WithValue(r.Context(), appCtxKey{}, appID)))
 	}
 }
 
@@ -276,17 +287,17 @@ func (s *Server) instAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) verifyJWT(tok string) bool {
+func (s *Server) verifyJWT(tok string) (int64, bool) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
-		return false
+		return 0, false
 	}
 	enc := base64.RawURLEncoding
 	hdr, err1 := enc.DecodeString(parts[0])
 	pl, err2 := enc.DecodeString(parts[1])
 	sig, err3 := enc.DecodeString(parts[2])
 	if err1 != nil || err2 != nil || err3 != nil {
-		return false
+		return 0, false
 	}
 	var h struct{ Alg string }
 	var c struct {
@@ -294,24 +305,27 @@ func (s *Server) verifyJWT(tok string) bool {
 		Iat, Exp int64
 	}
 	if json.Unmarshal(hdr, &h) != nil || json.Unmarshal(pl, &c) != nil || h.Alg != "RS256" {
-		return false
+		return 0, false
 	}
 	appID, err := strconv.ParseInt(c.Iss, 10, 64)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	s.mu.Lock()
 	pub := s.keys[appID]
 	s.mu.Unlock()
 	if pub == nil {
-		return false
+		return 0, false
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig) != nil {
-		return false
+		return 0, false
 	}
 	now := time.Now().Unix()
-	return c.Iat <= now && now <= c.Exp
+	if c.Iat <= 0 || c.Exp <= c.Iat || c.Exp-c.Iat > 600 {
+		return 0, false
+	}
+	return appID, c.Iat <= now && now <= c.Exp
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -341,7 +355,13 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (lo, hi int
 
 func (s *Server) listInstallations(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	all := append([]installation(nil), s.installs...)
+	appID, _ := r.Context().Value(appCtxKey{}).(int64)
+	var all []installation
+	for _, in := range s.installs {
+		if in.appID == appID {
+			all = append(all, in)
+		}
+	}
 	s.mu.Unlock()
 	lo, hi := s.page(w, r, len(all))
 	out := []map[string]any{}
@@ -362,21 +382,33 @@ func (s *Server) mint(w http.ResponseWriter, r *http.Request, raw []byte) {
 		return
 	}
 	s.mu.Lock()
+	appID, _ := r.Context().Value(appCtxKey{}).(int64)
 	known := false
 	for _, in := range s.installs {
-		known = known || in.id == id
+		known = known || (in.id == id && in.appID == appID)
 	}
 	if !known {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
+	for _, want := range req.RepositoryIDs {
+		has := false
+		for _, repo := range s.repos[id] {
+			has = has || repo.ID == want
+		}
+		if !has {
+			s.mu.Unlock()
+			http.Error(w, "repository not accessible", http.StatusUnprocessableEntity)
+			return
+		}
+	}
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	s.nextTokSeq++
 	tok := "fakeinst_" + hex.EncodeToString(b)
 	exp := time.Now().Add(s.tokenTTL)
-	s.tokens[tok] = &issued{live: true, expires: exp}
+	s.tokens[tok] = &issued{live: true, expires: exp, installationID: id, repoIDs: req.RepositoryIDs}
 	s.order = append(s.order, tok)
 	s.lastIDs, s.lastPerms = req.RepositoryIDs, core.Permissions(req.Permissions)
 	s.mu.Unlock()
@@ -403,8 +435,12 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server) instRepos(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	var all []core.Repo
-	for _, rs := range s.repos {
-		all = append(all, rs...)
+	if t := s.tokens[bearer(r)]; t != nil {
+		for _, repo := range s.repos[t.installationID] {
+			if t.repoIDs == nil || slices.Contains(t.repoIDs, repo.ID) {
+				all = append(all, repo)
+			}
+		}
 	}
 	s.mu.Unlock()
 	lo, hi := s.page(w, r, len(all))
@@ -447,9 +483,10 @@ func (s *Server) prFiles(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	lo, hi := s.page(w, r, len(p.files))
+	files := p.files[:min(len(p.files), maxFiles)]
+	lo, hi := s.page(w, r, len(files))
 	out := []map[string]any{}
-	for _, f := range p.files[lo:hi] {
+	for _, f := range files[lo:hi] {
 		out = append(out, map[string]any{"filename": f.Filename, "status": f.Status, "patch": f.Patch})
 	}
 	writeJSON(w, http.StatusOK, out)
