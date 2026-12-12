@@ -102,3 +102,53 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+// MatchDeployment evaluates a deploy-gate rule against a deployment (SPEC §9). The
+// failed matcher is a YAML key.
+func (r Rule) MatchDeployment(repoID int64, ref, env string, now time.Time) (bool, string) {
+	if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+		return false, "expires_at"
+	}
+	if r.Match.RepositoryID != nil {
+		if repoID != *r.Match.RepositoryID {
+			return false, "repository_id"
+		}
+	} else {
+		found := false
+		if r.Targets.Kind == TargetListed {
+			for _, t := range r.Targets.Repositories {
+				if t.ID == repoID {
+					found = true
+				}
+			}
+		}
+		if !found {
+			return false, "targets"
+		}
+	}
+	pat := r.Match.Ref
+	if pat == "" {
+		pat = "refs/heads/main"
+	}
+	if ok, err := path.Match(pat, ref); err != nil || !ok {
+		return false, "ref"
+	}
+	if !contains(r.Environments, env) {
+		return false, "environment"
+	}
+	return true, ""
+}
+
+// ActiveFreeze returns the freeze covering env at now (From <= now < To). An empty
+// Environments list covers every environment.
+func (p RolePolicy) ActiveFreeze(env string, now time.Time) (Freeze, bool) {
+	for _, f := range p.Freezes {
+		if now.Before(f.From) || !now.Before(f.To) {
+			continue
+		}
+		if len(f.Environments) == 0 || contains(f.Environments, env) {
+			return f, true
+		}
+	}
+	return Freeze{}, false
+}

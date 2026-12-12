@@ -7,6 +7,13 @@ rules:
       - { id: 2000002, name: platform-app }
     environments: [production]
     permissions: { deployments: write, actions: read, checks: read }
+  - name: gate-release-tags
+    match:
+      ref: "refs/tags/v*"
+    targets:
+      - { id: 2000002, name: platform-app }
+    environments: [production]
+    permissions: { deployments: write, actions: read, checks: read }
 freezes:
   - from: 2026-12-24T00:00:00Z
     to: 2026-12-27T00:00:00Z

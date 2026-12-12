@@ -190,6 +190,7 @@ func TestRefGlob(t *testing.T) {
 		{"refs/tags/x1", false},
 		{"refs/heads/v1", false},
 		{"refs/heads/main", false},
+		{"refs/heads/main-evil", false},
 		{"refs/tags/", false},
 		{"", false},
 	}
@@ -207,6 +208,10 @@ func TestRefGlob(t *testing.T) {
 	// exact default does not glob
 	d := releaseRule()
 	c := goodClaims()
+	c.Ref = "refs/heads/main-evil"
+	if ok, _ := d.MatchClaims(c, "release", trusted, now); ok {
+		t.Fatal("default ref matched main-evil")
+	}
 	c.Ref = "refs/heads/main2"
 	if ok, _ := d.MatchClaims(c, "release", trusted, now); ok {
 		t.Fatal("default ref matched a longer ref")
@@ -276,5 +281,98 @@ func TestInBrokerRolesNeverMatchClaims(t *testing.T) {
 		if ok, _ := r.MatchClaims(goodClaims(), role, trusted, now); ok {
 			t.Errorf("%q matched OIDC claims", role)
 		}
+	}
+}
+
+func gateRule() Rule {
+	return Rule{
+		Name:         "gate",
+		Targets:      Targets{Kind: TargetListed, Repositories: []RepoRef{{ID: 2000002, Name: "platform-app"}}},
+		Environments: []string{"production"},
+		Permissions:  core.Permissions{"deployments": "write"},
+	}
+}
+
+func TestMatchDeployment(t *testing.T) {
+	r := gateRule()
+	if ok, m := r.MatchDeployment(2000002, "refs/heads/main", "production", now); !ok {
+		t.Fatalf("denied by %q", m)
+	}
+	tests := []struct {
+		name    string
+		repo    int64
+		ref     string
+		env     string
+		matcher string
+	}{
+		{"wrong repo", 1, "refs/heads/main", "production", "targets"},
+		{"wrong ref", 2000002, "refs/heads/dev", "production", "ref"},
+		{"main-evil", 2000002, "refs/heads/main-evil", "production", "ref"},
+		{"wrong env", 2000002, "refs/heads/main", "staging", "environment"},
+		{"empty env", 2000002, "refs/heads/main", "", "environment"},
+	}
+	for _, tt := range tests {
+		if ok, m := r.MatchDeployment(tt.repo, tt.ref, tt.env, now); ok || m != tt.matcher {
+			t.Errorf("%s: ok=%v matcher=%q", tt.name, ok, m)
+		}
+	}
+
+	id := int64(7)
+	byID := gateRule()
+	byID.Match.RepositoryID = &id
+	byID.Targets = Targets{Kind: TargetSameRepository}
+	if ok, m := byID.MatchDeployment(7, "refs/heads/main", "production", now); !ok {
+		t.Fatalf("repository_id denied by %q", m)
+	}
+	if ok, m := byID.MatchDeployment(8, "refs/heads/main", "production", now); ok || m != "repository_id" {
+		t.Fatalf("ok=%v matcher=%q", ok, m)
+	}
+	noList := gateRule()
+	noList.Targets = Targets{Kind: TargetOwnerRepos}
+	if ok, m := noList.MatchDeployment(2000002, "refs/heads/main", "production", now); ok || m != "targets" {
+		t.Fatalf("owner-repositories without repository_id: ok=%v matcher=%q", ok, m)
+	}
+
+	tag := gateRule()
+	tag.Match.Ref = "refs/tags/v*"
+	if ok, m := tag.MatchDeployment(2000002, "refs/tags/v1.0.0", "production", now); !ok {
+		t.Fatalf("tag denied by %q", m)
+	}
+	if ok, _ := tag.MatchDeployment(2000002, "refs/tags/v1/x", "production", now); ok {
+		t.Fatal("glob crossed a slash")
+	}
+
+	past := now.Add(-time.Second)
+	exp := gateRule()
+	exp.ExpiresAt = &past
+	if ok, m := exp.MatchDeployment(1, "x", "y", now); ok || m != "expires_at" {
+		t.Fatalf("ok=%v matcher=%q", ok, m)
+	}
+}
+
+func TestActiveFreeze(t *testing.T) {
+	from := now.Add(-time.Hour)
+	to := now.Add(time.Hour)
+	p := RolePolicy{Freezes: []Freeze{
+		{From: from, To: to, Reason: "prod", Environments: []string{"production"}},
+		{From: now.Add(2 * time.Hour), To: now.Add(3 * time.Hour), Reason: "later"},
+	}}
+	if f, ok := p.ActiveFreeze("production", now); !ok || f.Reason != "prod" {
+		t.Fatalf("inside: %+v %v", f, ok)
+	}
+	if _, ok := p.ActiveFreeze("staging", now); ok {
+		t.Fatal("env filter ignored")
+	}
+	if _, ok := p.ActiveFreeze("production", from.Add(-time.Second)); ok {
+		t.Fatal("before window")
+	}
+	if _, ok := p.ActiveFreeze("production", from); !ok {
+		t.Fatal("From is inclusive")
+	}
+	if _, ok := p.ActiveFreeze("production", to); ok {
+		t.Fatal("To is exclusive")
+	}
+	if f, ok := p.ActiveFreeze("anything", now.Add(150*time.Minute)); !ok || f.Reason != "later" {
+		t.Fatal("empty environments covers all")
 	}
 }

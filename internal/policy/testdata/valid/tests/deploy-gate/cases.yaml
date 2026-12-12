@@ -12,3 +12,12 @@
   request: { repositories: [platform-manifest], permissions: { deployments: write } }
   expect: deny
   reason: SCOPE_EXCEEDS_POLICY
+- name: version tag deployment is within the tag rule
+  rule: gate-release-tags
+  request: { repositories: [platform-app], permissions: { deployments: write } }
+  expect: allow
+- name: tag rule never exceeds its ceiling
+  rule: gate-release-tags
+  request: { repositories: [platform-app], permissions: { deployments: write, administration: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

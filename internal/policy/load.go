@@ -382,23 +382,17 @@ func validateTargets(role string, t Targets) error {
 
 func validateMatch(role string, m Match, owner Owner) error {
 	if inBrokerRoles[role] {
-		if m.RepositoryID != nil || m.Ref != "" || m.ProtectedRef != nil || m.JobWorkflowRef != "" ||
+		// deploy-gate matches the deployment's repository and ref (SPEC §9); no claims exist.
+		gate := role == "deploy-gate"
+		if (m.RepositoryID != nil && !gate) || (m.Ref != "" && !gate) || m.ProtectedRef != nil || m.JobWorkflowRef != "" ||
 			m.JobWorkflowSHA != "" || m.WorkflowRef != "" || len(m.EventName) > 0 ||
 			m.Environment != "" || m.RunnerEnvironment != "" {
-			return fmt.Errorf("match is not allowed for in-broker role %s", role)
+			return fmt.Errorf("match key not allowed for in-broker role %s", role)
 		}
-		return nil
+		return validateRepoAndRef(m)
 	}
-	if m.RepositoryID != nil && *m.RepositoryID <= 0 {
-		return errors.New("repository_id must be positive")
-	}
-	if m.Ref != "" {
-		if !strings.HasPrefix(m.Ref, "refs/") || strings.ContainsAny(m.Ref, `?[]\`) {
-			return fmt.Errorf("ref %q must start with refs/ and may only use * as wildcard", m.Ref)
-		}
-		if _, err := path.Match(m.Ref, ""); err != nil {
-			return fmt.Errorf("ref %q: %w", m.Ref, err)
-		}
+	if err := validateRepoAndRef(m); err != nil {
+		return err
 	}
 	for _, e := range m.EventName {
 		if e == "" {
@@ -415,6 +409,21 @@ func validateMatch(role string, m Match, owner Owner) error {
 		return nil
 	}
 	return checkWorkflowRef(m.JobWorkflowRef, owner)
+}
+
+func validateRepoAndRef(m Match) error {
+	if m.RepositoryID != nil && *m.RepositoryID <= 0 {
+		return errors.New("repository_id must be positive")
+	}
+	if m.Ref != "" {
+		if !strings.HasPrefix(m.Ref, "refs/") || strings.ContainsAny(m.Ref, `?[]\`) {
+			return fmt.Errorf("ref %q must start with refs/ and may only use * as wildcard", m.Ref)
+		}
+		if _, err := path.Match(m.Ref, ""); err != nil {
+			return fmt.Errorf("ref %q: %w", m.Ref, err)
+		}
+	}
+	return nil
 }
 
 // checkWorkflowRef enforces SPEC §5.2: a trusted workflow repository of this owner, at main.

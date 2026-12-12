@@ -199,6 +199,15 @@ func TestLoadRejects(t *testing.T) {
 		{"job_workflow_ref on in-broker role", func(t *testing.T, d string) {
 			edit(t, d, "policies/deps-approve.yaml", "    targets:", "    match: { job_workflow_ref: \""+sw+"\" }\n    targets:")
 		}, "in-broker"},
+		{"deploy-gate rejects protected_ref", func(t *testing.T, d string) {
+			edit(t, d, "policies/deploy-gate.yaml", "    match:\n      ref:", "    match:\n      protected_ref: true\n      ref:")
+		}, "in-broker"},
+		{"deploy-gate bad ref glob", func(t *testing.T, d string) {
+			edit(t, d, "policies/deploy-gate.yaml", "refs/tags/v*", "refs/tags/v[0-9]")
+		}, "ref"},
+		{"deps-approve rejects ref", func(t *testing.T, d string) {
+			edit(t, d, "policies/deps-approve.yaml", "    targets:", "    match: { ref: refs/heads/main }\n    targets:")
+		}, "in-broker"},
 		{"environments on non deploy-gate role", func(t *testing.T, d string) {
 			edit(t, d, "policies/release.yaml", "targets: same-repository", "targets: same-repository\n    environments: [production]")
 		}, "environments"},
