@@ -1,0 +1,146 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/leniva-ab/identity-broker/internal/core"
+)
+
+var _ core.PRAPI = (*Client)(nil)
+
+// maxPRFiles is GitHub's cap on the files endpoint; beyond it the list is truncated.
+const maxPRFiles = 3000
+
+func (c *Client) GetPullRequest(ctx context.Context, token, repoFullName string, number int) (core.PullRequest, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return core.PullRequest{}, err
+	}
+	var out struct {
+		Number int    `json:"number"`
+		NodeID string `json:"node_id"`
+		State  string `json:"state"`
+		Draft  bool   `json:"draft"`
+		Head   struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		User struct {
+			Login string `json:"login"`
+			ID    int64  `json:"id"`
+			Type  string `json:"type"`
+		} `json:"user"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("%s/pulls/%d", rp, number), token, &out); err != nil {
+		return core.PullRequest{}, err
+	}
+	return core.PullRequest{
+		Number: out.Number, NodeID: out.NodeID, HeadSHA: out.Head.SHA, HeadRef: out.Head.Ref,
+		BaseRef: out.Base.Ref, State: out.State, Draft: out.Draft,
+		AuthorLogin: out.User.Login, AuthorID: out.User.ID, AuthorType: out.User.Type,
+	}, nil
+}
+
+func (c *Client) ListPRFiles(ctx context.Context, token, repoFullName string, number int) ([]core.PRFile, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return nil, err
+	}
+	var files []core.PRFile
+	err = c.paged(ctx, fmt.Sprintf("%s/pulls/%d/files?per_page=100", rp, number), token, func(body json.RawMessage) error {
+		var page []struct {
+			Filename string `json:"filename"`
+			Status   string `json:"status"`
+			Patch    string `json:"patch"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return errors.New("github: decode pr files")
+		}
+		for _, f := range page {
+			files = append(files, core.PRFile{Filename: f.Filename, Status: f.Status, Patch: f.Patch})
+		}
+		if len(files) > maxPRFiles {
+			return errors.New("github: pull request has more than 3000 files")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+func (c *Client) ListPRCommitAuthorIDs(ctx context.Context, token, repoFullName string, number int) ([]int64, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	err = c.paged(ctx, fmt.Sprintf("%s/pulls/%d/commits?per_page=100", rp, number), token, func(body json.RawMessage) error {
+		var page []struct {
+			Author *struct {
+				ID int64 `json:"id"`
+			} `json:"author"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return errors.New("github: decode pr commits")
+		}
+		for _, cm := range page {
+			if cm.Author == nil || cm.Author.ID == 0 {
+				return errors.New("github: commit without a github author")
+			}
+			ids = append(ids, cm.Author.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (c *Client) Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return err
+	}
+	body := struct {
+		Event    string `json:"event"`
+		CommitID string `json:"commit_id"`
+	}{"APPROVE", commitSHA}
+	_, err = c.do(ctx, http.MethodPost, fmt.Sprintf("%s%s/pulls/%d/reviews", c.base, rp, number), token, body, nil)
+	return err
+}
+
+const autoMergeMutation = `mutation($id: ID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId }
+}`
+
+func (c *Client) EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error {
+	if c.base == nil {
+		return errors.New("github: invalid base url")
+	}
+	m := strings.ToUpper(method)
+	if m != "MERGE" && m != "SQUASH" && m != "REBASE" {
+		return errors.New("github: invalid merge method")
+	}
+	body := map[string]any{"query": autoMergeMutation, "variables": map[string]any{"id": prNodeID, "method": m}}
+	var out struct {
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if _, err := c.do(ctx, http.MethodPost, c.base.String()+"/graphql", token, body, &out); err != nil {
+		return err
+	}
+	if len(out.Errors) > 0 {
+		return errors.New("github: enable auto-merge rejected")
+	}
+	return nil
+}
