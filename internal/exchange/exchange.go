@@ -75,7 +75,7 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	var owner int64
 	var cl map[string]any
 	deny := func(be *core.BrokerError) (core.TokenResult, *core.BrokerError) {
-		s.auditDeny(ctx, be, req.Role, owner, cl)
+		be.AuditID = s.auditDeny(ctx, be, req.Role, owner, cl)
 		return core.TokenResult{}, be
 	}
 
@@ -177,7 +177,10 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	if err := s.d.Audit.Write(ctx, rec); err != nil {
 		// The caller may already be gone; the token must still die.
 		_ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), tok.Value)
-		return core.TokenResult{}, core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
+		// The attempted ID is the reference operators search for, though the write failed.
+		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
+		ae.AuditID = rec.ID
+		return core.TokenResult{}, ae
 	}
 	return core.TokenResult{
 		Token: tok.Value, ExpiresAt: tok.ExpiresAt, Repositories: names, Permissions: perms,
@@ -185,11 +188,13 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	}, nil
 }
 
-func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) {
+func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) string {
+	id := s.d.NewID()
 	_ = s.d.Audit.Write(ctx, core.AuditRecord{
-		ID: s.d.NewID(), Time: s.d.Now(), Kind: "deny", Decision: "deny", Reason: string(be.Reason),
+		ID: id, Time: s.d.Now(), Kind: "deny", Decision: "deny", Reason: string(be.Reason),
 		Matcher: be.Matcher, Role: role, OwnerID: owner, Claims: cl,
 	})
+	return id
 }
 
 // unavailable passes an adapter's own BrokerError through and fails every other error closed.

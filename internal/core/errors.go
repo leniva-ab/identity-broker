@@ -43,6 +43,8 @@ type BrokerError struct {
 	Status  int
 	Reason  Reason
 	Matcher string
+	// AuditID references the audit record of this decision; it is never part of Error().
+	AuditID string
 	Err     error
 }
 

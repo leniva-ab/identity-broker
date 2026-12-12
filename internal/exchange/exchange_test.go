@@ -499,6 +499,9 @@ func TestExchange(t *testing.T) {
 				if len(recs) != 1 || recs[0].Kind != "deny" || recs[0].Decision != "deny" || recs[0].Reason != string(r.reason) {
 					t.Fatalf("deny audit = %+v", recs)
 				}
+				if err.AuditID == "" || err.AuditID != recs[0].ID {
+					t.Fatalf("error audit id %q, record %q", err.AuditID, recs[0].ID)
+				}
 				if recs[0].Matcher != r.matcher {
 					t.Fatalf("audit matcher %q", recs[0].Matcher)
 				}
@@ -585,6 +588,9 @@ func TestExchangeAuditFailureRevokes(t *testing.T) {
 	}
 	if res.Token != "" {
 		t.Fatal("token returned")
+	}
+	if err.AuditID != "audit-1" {
+		t.Fatalf("audit id %q", err.AuditID)
 	}
 	if f.mintRequests() != 1 || f.gh.TokenValid(f.lastToken()) {
 		t.Fatal("token not revoked")
