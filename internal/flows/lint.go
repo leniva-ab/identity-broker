@@ -78,6 +78,9 @@ func Lint(dir, specPath string) []error {
 		if f.Name == "" || f.Mode == "" || f.Goal == "" || len(f.Steps) == 0 {
 			errs = append(errs, fmt.Errorf("flow %q: name, mode, goal and steps are required", f.ID))
 		}
+		if _, err := Scenes(f); err != nil && len(f.Steps) > 0 {
+			errs = append(errs, err)
+		}
 		for i, s := range f.Steps {
 			at := func(format string, a ...any) error {
 				return fmt.Errorf("flow %q step %d: %s", f.ID, i, fmt.Sprintf(format, a...))

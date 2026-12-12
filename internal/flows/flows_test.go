@@ -41,6 +41,8 @@ func TestLintCatchesEachError(t *testing.T) {
 		{"unknown_kind", `unknown kind "telepathy"`},
 		{"index_mismatch", `index lists "ghost"`},
 		{"index_unlisted", `not listed in index.json`},
+		{"scene_first_missing", `step 0 has no scene`},
+		{"scene_duplicate", `duplicate scene "one"`},
 		{"duplicate_flow", `duplicate flow id "f"`},
 	}
 	for _, c := range cases {
@@ -140,5 +142,55 @@ func TestSiteHasNoExternalDependencies(t *testing.T) {
 	}
 	if regexp.MustCompile(`@import|url\(\s*["']?(?:https?:)?//`).Match(b) {
 		t.Fatal("external CSS import in site/index.html")
+	}
+}
+
+func sceneFlow() Flow {
+	f := flowOf("oidc.verify", "kms.sign", "audit.write", "store.reserve")
+	f.Steps[0].Scene, f.Steps[2].Scene, f.Steps[3].Scene = "one", "two", "three"
+	f.Steps[3].Trace = ""
+	return f
+}
+
+func TestScenesSplit(t *testing.T) {
+	sc, err := Scenes(sceneFlow())
+	if err != nil || len(sc) != 3 {
+		t.Fatalf("%v %d", err, len(sc))
+	}
+	if sc[0].Name != "one" || len(sc[0].Flow.Steps) != 2 || len(sc[1].Flow.Steps) != 1 || sc[2].Flow.ID != "x" {
+		t.Fatalf("bad split: %+v", sc)
+	}
+	one, err := Scenes(flowOf("kms.sign"))
+	if err != nil || len(one) != 1 || one[0].Name != "" {
+		t.Fatalf("unmarked flow: %v %v", one, err)
+	}
+}
+
+func TestCompareScene(t *testing.T) {
+	f := sceneFlow()
+	if err := CompareScene(f, "one", events("oidc.verify", "kms.sign")); err != nil {
+		t.Fatal(err)
+	}
+	err := CompareScene(f, "one", events("kms.sign", "oidc.verify"))
+	if err == nil || !strings.Contains(err.Error(), `scene "one"`) || !strings.Contains(err.Error(), `"x"`) ||
+		!strings.Contains(err.Error(), "step index 0") {
+		t.Fatalf("got %v", err)
+	}
+	// Scene two's step is index 0 within the scene.
+	if err := CompareScene(f, "two", nil); err == nil || !strings.Contains(err.Error(), "step index 0") {
+		t.Fatalf("got %v", err)
+	}
+	if err := CompareScene(f, "nope", nil); err == nil || !strings.Contains(err.Error(), "no scene") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestCompareEmptyScene(t *testing.T) {
+	f := sceneFlow()
+	if err := CompareScene(f, "three", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := CompareScene(f, "three", events("kms.sign")); err != nil {
+		t.Fatalf("foreign events are ignored: %v", err)
 	}
 }
