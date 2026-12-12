@@ -116,3 +116,27 @@ func TestRulesets(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestGetDeployment(t *testing.T) {
+	e := setup(t)
+	tok := e.instToken(t)
+	sha := strings.Repeat("a", 40)
+	e.fake.SetDeployment("o/r", core.Deployment{ID: 5, Ref: "main", SHA: sha, Environment: "prod"})
+	got, err := e.c.GetDeployment(context.Background(), tok, "o/r", 5)
+	if err != nil || got != (core.Deployment{ID: 5, Ref: "main", SHA: sha, Environment: "prod"}) {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	e.fake.SetDeployment("o/r", core.Deployment{ID: 6, Ref: "main", SHA: "XYZ", Environment: "prod"})
+	e.fake.SetDeployment("o/r", core.Deployment{ID: 7, Ref: "main", SHA: strings.Repeat("b", 64), Environment: "prod"})
+	for name, c := range map[string]struct {
+		repo string
+		id   int64
+	}{"bad sha": {"o/r", 6}, "zero id": {"o/r", 0}, "negative id": {"o/r", -1}, "missing": {"o/r", 99}, "bad repo": {"nope", 5}} {
+		if _, err := e.c.GetDeployment(context.Background(), tok, c.repo, c.id); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, err := e.c.GetDeployment(context.Background(), tok, "o/r", 7); err != nil {
+		t.Fatalf("sha-256 id rejected: %v", err)
+	}
+}

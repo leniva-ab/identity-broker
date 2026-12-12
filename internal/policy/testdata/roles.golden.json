@@ -55,6 +55,7 @@
         "administration": "write",
         "contents": "write",
         "metadata": "read",
+        "organization_administration": "read",
         "workflows": "write"
       },
       "events": [

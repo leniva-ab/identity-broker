@@ -762,3 +762,33 @@ func TestExchangeMintFailure(t *testing.T) {
 		t.Fatalf("mints = %d", n)
 	}
 }
+
+func TestMintInternalAllowlist(t *testing.T) {
+	f := newFx(t)
+	cases := []struct {
+		name  string
+		role  string
+		perms core.Permissions
+		ok    bool
+	}{
+		{"org-admin administration read", "org-admin", core.Permissions{"administration": "read"}, true},
+		{"org-admin organization administration read", "org-admin", core.Permissions{"organization_administration": "read"}, true},
+		{"org-admin administration write", "org-admin", core.Permissions{"administration": "write"}, false},
+		{"org-admin one write among reads", "org-admin", core.Permissions{"administration": "read", "contents": "write"}, false},
+		{"release is not an in-broker role", "release", core.Permissions{"contents": "read"}, false},
+		{"reader is not an in-broker role", "reader", core.Permissions{"contents": "read"}, false},
+	}
+	for _, tc := range cases {
+		tok, err := f.svc.MintInternal(context.Background(), ownerID, tc.role, []int64{3000001}, tc.perms)
+		if tc.ok {
+			if err != nil || tok.Value == "" {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		var be *core.BrokerError
+		if !errors.As(err, &be) || be.Reason != core.ReasonScopeExceedsPolicy {
+			t.Errorf("%s: err = %v", tc.name, err)
+		}
+	}
+}

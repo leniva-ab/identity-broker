@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 
@@ -55,6 +56,29 @@ func escapeRef(ref string) string {
 		}
 	}
 	return string(out)
+}
+
+func (c *Client) GetDeployment(ctx context.Context, token, repoFullName string, id int64) (core.Deployment, error) {
+	rp, err := repoPath(repoFullName)
+	if err != nil {
+		return core.Deployment{}, err
+	}
+	if err := validID(id); err != nil {
+		return core.Deployment{}, err
+	}
+	var out struct {
+		ID          int64  `json:"id"`
+		Ref         string `json:"ref"`
+		SHA         string `json:"sha"`
+		Environment string `json:"environment"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("%s/deployments/%d", rp, id), token, &out); err != nil {
+		return core.Deployment{}, err
+	}
+	if out.ID != id || !validSHA(out.SHA) {
+		return core.Deployment{}, errors.New("github: malformed deployment")
+	}
+	return core.Deployment{ID: out.ID, Ref: out.Ref, SHA: out.SHA, Environment: out.Environment}, nil
 }
 
 func (c *Client) CheckRuns(ctx context.Context, token, repoFullName, sha string) ([]core.CheckRun, error) {

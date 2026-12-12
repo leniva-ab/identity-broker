@@ -27,11 +27,15 @@ const (
 // Minter mints a short-lived installation token for one repository, for the broker's own jobs.
 type Minter interface {
 	MintInternal(ctx context.Context, ownerID int64, role string, repoIDs []int64, perms core.Permissions) (core.Token, error)
+	// InstallationRepos lists the repositories an in-broker role's App is installed on.
+	InstallationRepos(ctx context.Context, ownerID int64, role string) ([]core.Repo, error)
 }
 
 // SCM is what the webhook jobs need from GitHub.
 type SCM interface {
 	core.PRAPI
+	core.DeployAPI
+	core.RulesetAPI
 	RevokeToken(ctx context.Context, token string) error
 }
 
@@ -72,6 +76,7 @@ func randomID() string {
 type event struct {
 	Action       string `json:"action"`
 	Installation struct {
+		AppID   int64 `json:"app_id"`
 		Account struct {
 			ID int64 `json:"id"`
 		} `json:"account"`
@@ -80,6 +85,17 @@ type event struct {
 		ID       int64  `json:"id"`
 		FullName string `json:"full_name"`
 	} `json:"repository"`
+	Environment           string `json:"environment"`
+	DeploymentCallbackURL string `json:"deployment_callback_url"`
+	Deployment            struct {
+		ID int64 `json:"id"`
+	} `json:"deployment"`
+	RepositoryRuleset struct {
+		ID int64 `json:"id"`
+	} `json:"repository_ruleset"`
+	RepositoriesAdded []struct {
+		ID int64 `json:"id"`
+	} `json:"repositories_added"`
 	PullRequest struct {
 		Number int  `json:"number"`
 		Draft  bool `json:"draft"`
@@ -143,8 +159,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch reg.Role {
 	case "deps-approve":
 		rt.deps(ctx, d)
+	case "deploy-gate":
+		rt.deployGate(ctx, d)
+	case "org-admin":
+		rt.guardrail(ctx, d)
 	default:
-		// deploy-gate and org-admin handlers arrive with their own tasks.
 		rt.record(ctx, d, "ignored", "role", nil)
 	}
 }

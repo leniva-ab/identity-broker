@@ -90,7 +90,7 @@ func newFx(t *testing.T) *fx {
 	_, _ = rand.Read(f.secret)
 	secrets := secretsmem.NewSecrets()
 	ctx := context.Background()
-	for i, role := range []string{"deps-approve", "deps-merge", "pr-author"} {
+	for i, role := range []string{"deps-approve", "deps-merge", "pr-author", "deploy-gate", "org-admin"} {
 		appID, inst := int64(100+i), int64(9100+i)
 		ref := config.KeyRef(ownerID, role)
 		kc.Create(ref)

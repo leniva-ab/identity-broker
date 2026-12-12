@@ -72,6 +72,7 @@ type Server struct {
 	checks     map[string][]core.CheckRun
 	convs      map[string]core.Conversion
 	rulesets   map[string][]core.BypassActor
+	deploys    map[string]core.Deployment
 	tokens     map[string]*issued
 	order      []string
 	failNext   map[string]int
@@ -89,7 +90,7 @@ func New(t testing.TB) *Server {
 		t: t, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
 		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
 		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{},
-		rulesets: map[string][]core.BypassActor{}, tokens: map[string]*issued{},
+		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, tokens: map[string]*issued{},
 		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -163,6 +164,13 @@ func (s *Server) SetConversion(code string, c core.Conversion) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.convs[code] = c
+}
+
+// SetDeployment stores a deployment of a repository; the SHA is served as given.
+func (s *Server) SetDeployment(repoFullName string, d core.Deployment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deploys[repoFullName+"#"+strconv.FormatInt(d.ID, 10)] = d
 }
 
 // SetRuleset stores bypass actors. scope is an org login or a repo full name.
@@ -268,6 +276,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("POST /repos/{owner}/{repo}/actions/runs/{run}/deployment_protection_rule", s.instAuth(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/deployments/{id}", s.instAuth(s.deployment))
 	mux.HandleFunc("GET /orgs/{org}/rulesets/{id}", s.instAuth(s.orgRuleset))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/rulesets/{id}", s.instAuth(s.repoRuleset))
 	mux.HandleFunc("POST /app-manifests/{code}/conversions", s.convert)
@@ -611,6 +620,17 @@ func (s *Server) commits(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) deployment(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	d, ok := s.deploys[r.PathValue("owner")+"/"+r.PathValue("repo")+"#"+r.PathValue("id")]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "ref": d.Ref, "sha": d.SHA, "environment": d.Environment})
 }
 
 func (s *Server) ruleset(w http.ResponseWriter, scope, id string) {

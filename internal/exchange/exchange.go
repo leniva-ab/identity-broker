@@ -67,6 +67,9 @@ func randomID() string {
 	return hex.EncodeToString(b)
 }
 
+// internalRoles are the roles the broker may mint for itself, outside a workflow request.
+var internalRoles = map[string]bool{"deps-approve": true, "deps-merge": true, "deploy-gate": true, "org-admin": true}
+
 var permLevel = map[string]int{"read": 1, "write": 2, "admin": 3}
 
 // Exchange verifies rawOIDC and mints a token for req, denying on the first failed step.
@@ -374,13 +377,47 @@ func claimSubset(c core.Claims) map[string]any {
 	}
 }
 
+// InstallationRepos lists the repositories of an owner's installation of an in-broker role's App.
+func (s *Service) InstallationRepos(ctx context.Context, ownerID int64, role string) ([]core.Repo, error) {
+	if !internalRoles[role] {
+		return nil, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	reg, found, err := s.d.Store.GetRegistration(ctx, ownerID, role)
+	if err != nil {
+		return nil, unavailable(err, core.ReasonStoreUnavailable)
+	}
+	if !found || reg.Status != "registered" {
+		return nil, core.Deny(403, core.ReasonNoMatchingRule)
+	}
+	now := s.d.Now()
+	entry, be := s.installation(ctx, ownerID, role, now, func() (string, *core.BrokerError) {
+		j, err := core.BuildAppJWT(ctx, s.d.Custody, reg.KeyRef, reg.AppID, now)
+		if err != nil {
+			return "", unavailable(err, core.ReasonKMSUnavailable)
+		}
+		return j, nil
+	})
+	if be != nil {
+		return nil, be
+	}
+	return slices.Clone(entry.repos), nil
+}
+
 // MintInternal mints a token for the broker's own webhook jobs: no OIDC and no rule, but the
 // same registration, installation, KMS-signed JWT and audit path as Exchange. The caller
 // revokes the token. It needs exactly one repository and permissions inside the role's manifest.
 func (s *Service) MintInternal(ctx context.Context, ownerID int64, role string, repoIDs []int64,
 	perms core.Permissions) (core.Token, error) {
-	if len(repoIDs) != 1 || len(perms) == 0 {
+	if len(repoIDs) != 1 || len(perms) == 0 || !internalRoles[role] {
 		return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+	}
+	if role == "org-admin" {
+		// The guardrail only reads; a write token for org-admin never leaves the exchange path.
+		for _, lvl := range perms {
+			if lvl != "read" {
+				return core.Token{}, core.Deny(403, core.ReasonScopeExceedsPolicy)
+			}
+		}
 	}
 	bundle := s.d.Bundles[ownerID]
 	if s.d.Config == nil || bundle == nil {

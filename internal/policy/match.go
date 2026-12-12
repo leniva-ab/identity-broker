@@ -34,11 +34,7 @@ func (r Rule) MatchClaims(c core.Claims, role string, trusted []RepoRef, now tim
 		return false, "ref"
 	}
 
-	needProtected := role != "reader" && role != "governance"
-	if m.ProtectedRef != nil {
-		needProtected = *m.ProtectedRef
-	}
-	if needProtected && !c.RefProtected {
+	if r.RequiresProtectedRef(role) && !c.RefProtected {
 		return false, "protected_ref"
 	}
 
@@ -72,6 +68,15 @@ func (r Rule) MatchClaims(c core.Claims, role string, trusted []RepoRef, now tim
 		return false, "runner_environment"
 	}
 	return true, ""
+}
+
+// RequiresProtectedRef is the rule's protected_ref match, or the role's default: every role
+// except reader and governance needs a protected ref.
+func (r Rule) RequiresProtectedRef(role string) bool {
+	if r.Match.ProtectedRef != nil {
+		return *r.Match.ProtectedRef
+	}
+	return role != "reader" && role != "governance"
 }
 
 func workflowRefOK(want, got, role string, trusted []RepoRef) bool {

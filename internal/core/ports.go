@@ -87,7 +87,15 @@ type CheckRun struct {
 	AppID                    int64
 }
 
+// Deployment is what the API says about a deployment; a webhook payload is only a hint.
+type Deployment struct {
+	ID                    int64
+	Ref, SHA, Environment string
+}
+
 type DeployAPI interface {
+	// GetDeployment fails closed on an invalid id or a malformed commit SHA in the answer.
+	GetDeployment(ctx context.Context, token, repoFullName string, id int64) (Deployment, error)
 	// RefProtected is true iff a deletion, non_fast_forward, pull_request or update rule applies.
 	RefProtected(ctx context.Context, token, repoFullName, branch string) (bool, error)
 	CheckRuns(ctx context.Context, token, repoFullName, sha string) ([]CheckRun, error)
