@@ -1,0 +1,126 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/leniva-ab/identity-broker/internal/policy"
+)
+
+func writeConfig(t *testing.T, cloud, bundlePath, sha string) string {
+	t.Helper()
+	scheme := "http"
+	if cloud != "local" {
+		scheme = "https"
+	}
+	cfg := "cloud: " + cloud + "\nmode: exchange\naudience: https://broker.test\n" +
+		"github_api: " + scheme + "://127.0.0.1:1\ngithub_web: " + scheme + "://127.0.0.1:1\n" +
+		"oidc_issuer: " + scheme + "://127.0.0.1:1\njwks_url: " + scheme + "://127.0.0.1:1/jwks\n" +
+		"owners:\n  - owner_id: 1\n    login: acme\n    kind: organization\n    policy_repository_id: 2\n" +
+		"    bundle_path: " + bundlePath + "\n    bundle_sha256: " + sha + "\n" +
+		"    onboarding:\n      workflow_ref: acme/policy/.github/workflows/o.yml@refs/heads/main\n      environment: onboarding\n"
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func buildBundle(t *testing.T) (string, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	sha, err := policy.BuildArchive(validDir, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "b.tar.gz")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p, sha
+}
+
+func TestServeRequiresConfig(t *testing.T) {
+	t.Setenv("IBROKER_CONFIG", "")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "IBROKER_CONFIG") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+}
+
+func TestServeRejectsBadBundle(t *testing.T) {
+	bp, _ := buildBundle(t)
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "local", bp, strings.Repeat("0", 64)))
+	t.Setenv("PORT", "0")
+	code, _, errs := exec("serve")
+	if code != 1 || !strings.Contains(errs, "bundle") {
+		t.Fatalf("code=%d err=%q", code, errs)
+	}
+	t.Setenv("IBROKER_CONFIG", writeConfig(t, "local", filepath.Join(t.TempDir(), "missing"), strings.Repeat("0", 64)))
+	if code, _, _ := exec("serve"); code != 1 {
+		t.Fatalf("missing bundle: code=%d", code)
+	}
+}
+
+func TestServeCloudAdaptersNotBuilt(t *testing.T) {
+	bp, sha := buildBundle(t)
+	for _, cloud := range []string{"gcp", "aws"} {
+		t.Setenv("IBROKER_CONFIG", writeConfig(t, cloud, bp, sha))
+		code, _, errs := exec("serve")
+		if code != 1 || !strings.Contains(errs, "cloud adapter not built yet") {
+			t.Fatalf("%s: code=%d err=%q", cloud, code, errs)
+		}
+	}
+}
+
+func TestBuildHandlerLocalServesHealthz(t *testing.T) {
+	bp, sha := buildBundle(t)
+	cfgPath := writeConfig(t, "local", bp, sha)
+	h, err := buildHandler(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serveHTTP(ctx, ln, h) }()
+
+	resp, err := http.Get("http://" + ln.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	_, _ = b.ReadFrom(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(b.String(), "sha256:"+sha) {
+		t.Fatalf("%d %s", resp.StatusCode, b.String())
+	}
+	resp, err = http.Post("http://"+ln.Addr().String()+"/v1/tokens", "application/json", strings.NewReader(`{"role":"release"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("tokens without bearer: %d", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no graceful shutdown")
+	}
+}

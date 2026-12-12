@@ -16,6 +16,7 @@ var version = "dev"
 
 const usage = `usage:
   ibroker version
+  ibroker serve
   ibroker policy validate <dir>
   ibroker policy test <dir>
   ibroker policy explain <dir> <role> <claims.json>
@@ -26,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case len(args) == 1 && args[0] == "version":
 		fmt.Fprintln(stdout, version)
 		return 0
+	case len(args) == 1 && args[0] == "serve":
+		return runServe(stderr)
 	case len(args) >= 1 && args[0] == "policy":
 		return runPolicy(args[1:], stdout, stderr)
 	}

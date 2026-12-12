@@ -1,0 +1,253 @@
+// Package server is the public HTTP edge: routes per mode, strict request decoding and the
+// error envelope of SPEC §11.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/leniva-ab/identity-broker/internal/core"
+)
+
+const (
+	maxTokenBody   = 64 << 10
+	maxOnboardBody = 4 << 10
+	maxWebhookBody = 25 << 20
+)
+
+// TokenExchanger turns an OIDC token and a request into an installation token.
+type TokenExchanger interface {
+	Exchange(ctx context.Context, rawOIDC string, req core.TokenRequest) (core.TokenResult, *core.BrokerError)
+}
+
+// Onboarder drives GitHub App registration (onboarding mode).
+type Onboarder interface {
+	Start(ctx context.Context, rawOIDC, role string, rotate bool) (string, *core.BrokerError)
+	Page(ctx context.Context, state string) ([]byte, *core.BrokerError)
+	Callback(ctx context.Context, code, state string) *core.BrokerError
+}
+
+// Handlers are the collaborators behind the routes. A nil handler answers 503.
+type Handlers struct {
+	Exchange   TokenExchanger
+	Onboarding Onboarder
+	Webhooks   http.Handler
+	Version    string
+	BundleSHAs []string
+}
+
+type srv struct{ h Handlers }
+
+// New returns the router for mode ("exchange" or "onboarding"). Anything else is 404.
+func New(mode string, h Handlers) http.Handler {
+	s := &srv{h: h}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthz)
+	switch mode {
+	case "exchange":
+		mux.HandleFunc("POST /v1/tokens", s.tokens)
+		mux.HandleFunc("POST /v1/webhooks/github", s.webhooks)
+	case "onboarding":
+		mux.HandleFunc("POST /v1/apps/onboarding", s.onboardStart)
+		mux.HandleFunc("GET /v1/apps/onboarding/{state}", s.onboardPage)
+		mux.HandleFunc("GET /v1/apps/callback", s.onboardCallback)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// writeJSON writes v with the given status. Every JSON body is non-cacheable.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type errorBody struct {
+	Reason  string `json:"reason"`
+	AuditID string `json:"audit_id"`
+}
+
+// fail writes the error envelope from the fields only: Matcher and Err never leave the process.
+func fail(w http.ResponseWriter, be *core.BrokerError) {
+	status := be.Status
+	if status < 400 || status > 599 {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, errorBody{Reason: string(be.Reason), AuditID: be.AuditID})
+}
+
+func failReason(w http.ResponseWriter, status int, r core.Reason) {
+	fail(w, core.Deny(status, r))
+}
+
+func unavailable(w http.ResponseWriter) {
+	failReason(w, http.StatusServiceUnavailable, core.ReasonStoreUnavailable)
+}
+
+func bearer(r *http.Request) (string, bool) {
+	scheme, tok, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	tok = strings.TrimSpace(tok)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || tok == "" {
+		return "", false
+	}
+	return tok, true
+}
+
+// decodeStrict reads one JSON object of at most limit bytes, rejecting unknown fields and
+// trailing data.
+func decodeStrict(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return false
+	}
+	return true
+}
+
+func (s *srv) healthz(w http.ResponseWriter, _ *http.Request) {
+	bundles := s.h.BundleSHAs
+	if bundles == nil {
+		bundles = []string{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Version string   `json:"version"`
+		Bundles []string `json:"bundles"`
+	}{s.h.Version, bundles})
+}
+
+type tokenRequest struct {
+	Role         string            `json:"role"`
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+}
+
+type tokenResponse struct {
+	Token        string            `json:"token"`
+	ExpiresAt    string            `json:"expires_at"`
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+	PolicyBundle string            `json:"policy_bundle"`
+	AuditID      string            `json:"audit_id"`
+}
+
+func (s *srv) tokens(w http.ResponseWriter, r *http.Request) {
+	if s.h.Exchange == nil {
+		unavailable(w)
+		return
+	}
+	raw, ok := bearer(r)
+	if !ok {
+		failReason(w, http.StatusUnauthorized, core.ReasonOIDCInvalid)
+		return
+	}
+	var body tokenRequest
+	if !decodeStrict(w, r, maxTokenBody, &body) || strings.TrimSpace(body.Role) == "" {
+		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		return
+	}
+	res, be := s.h.Exchange.Exchange(r.Context(), raw, core.TokenRequest{
+		Role: body.Role, Repositories: body.Repositories, Permissions: body.Permissions,
+	})
+	if be != nil {
+		fail(w, be)
+		return
+	}
+	repos, perms := res.Repositories, map[string]string(res.Permissions)
+	if repos == nil {
+		repos = []string{}
+	}
+	if perms == nil {
+		perms = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, tokenResponse{
+		Token: res.Token, ExpiresAt: res.ExpiresAt.UTC().Format(time.RFC3339),
+		Repositories: repos, Permissions: perms, PolicyBundle: res.PolicyBundle, AuditID: res.AuditID,
+	})
+}
+
+func (s *srv) webhooks(w http.ResponseWriter, r *http.Request) {
+	if s.h.Webhooks == nil {
+		unavailable(w)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBody)
+	s.h.Webhooks.ServeHTTP(w, r)
+}
+
+func writeHTML(w http.ResponseWriter, page []byte) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(page)
+}
+
+func (s *srv) onboardStart(w http.ResponseWriter, r *http.Request) {
+	if s.h.Onboarding == nil {
+		unavailable(w)
+		return
+	}
+	raw, ok := bearer(r)
+	if !ok {
+		failReason(w, http.StatusUnauthorized, core.ReasonOIDCInvalid)
+		return
+	}
+	var body struct {
+		Role   string `json:"role"`
+		Rotate bool   `json:"rotate"`
+	}
+	if !decodeStrict(w, r, maxOnboardBody, &body) || strings.TrimSpace(body.Role) == "" {
+		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		return
+	}
+	url, be := s.h.Onboarding.Start(r.Context(), raw, body.Role, body.Rotate)
+	if be != nil {
+		fail(w, be)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		URL string `json:"url"`
+	}{url})
+}
+
+func (s *srv) onboardPage(w http.ResponseWriter, r *http.Request) {
+	if s.h.Onboarding == nil {
+		unavailable(w)
+		return
+	}
+	page, be := s.h.Onboarding.Page(r.Context(), r.PathValue("state"))
+	if be != nil {
+		fail(w, be)
+		return
+	}
+	writeHTML(w, page)
+}
+
+func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
+	if s.h.Onboarding == nil {
+		unavailable(w)
+		return
+	}
+	q := r.URL.Query()
+	code, state := q.Get("code"), q.Get("state")
+	if code == "" || state == "" {
+		failReason(w, http.StatusBadRequest, core.ReasonBadRequest)
+		return
+	}
+	if be := s.h.Onboarding.Callback(r.Context(), code, state); be != nil {
+		fail(w, be)
+		return
+	}
+	writeHTML(w, []byte("<!doctype html><title>ibroker</title><p>App registered.</p>"))
+}
