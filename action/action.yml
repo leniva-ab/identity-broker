@@ -1,0 +1,28 @@
+name: ibroker token
+description: Exchange the job OIDC token for a short-lived GitHub App installation token and revoke it when the job ends.
+inputs:
+  role:
+    description: Role to request from the broker.
+    required: true
+  repositories:
+    description: Comma-separated repository names to scope the token to.
+    required: false
+  permissions:
+    description: JSON object of permissions to request, for example {"contents":"read"}.
+    required: false
+  broker-url:
+    description: Broker base URL (https).
+    required: false
+    default: ${{ vars.IBROKER_URL }}
+  audience:
+    description: OIDC audience the broker expects.
+    required: false
+    default: ${{ vars.IBROKER_AUDIENCE }}
+outputs:
+  token:
+    description: Installation token. Masked in logs and revoked in the post step.
+runs:
+  using: node24
+  main: main.js
+  post: post.js
+  post-if: always()

@@ -1,7 +1,7 @@
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test e2e-inprocess e2e flows
+.PHONY: build lint test action-test e2e-inprocess e2e flows
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -11,8 +11,11 @@ lint:
 	go vet ./...
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
-test:
+test: action-test
 	go test -race ./...
+
+action-test:
+	node --test action/test/*.test.js
 
 e2e-inprocess:
 	@echo "not yet implemented"; exit 1
