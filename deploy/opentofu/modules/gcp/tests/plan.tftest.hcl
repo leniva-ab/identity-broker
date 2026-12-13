@@ -79,66 +79,69 @@ run "webhook_secrets_only_for_webhook_roles" {
 }
 
 # apply against the mock provider: plan leaves the service account emails unknown
-run "exchange_cannot_import" {
+run "key_bindings_exact" {
   command = apply
 
-  # positive twin: the exchange identity signs with every key, so the negative checks cannot pass vacuously
   assert {
-    condition = toset([for b in google_kms_crypto_key_iam_member.binding : b.crypto_key_id
-      if b.role == "roles/cloudkms.signerVerifier" && b.member == "serviceAccount:${google_service_account.exchange.email}"
-    ]) == toset([for k in google_kms_crypto_key.key : k.id])
-    error_message = "exchange must hold signerVerifier on every key"
+    condition     = length(google_kms_crypto_key.key) == 4
+    error_message = "expected one key per slot"
+  }
+
+  # cardinality and names: one signer and one viewer binding for every key
+  assert {
+    condition = toset(keys(google_kms_crypto_key_iam_binding.binding)) == toset(flatten([
+      for k in keys(google_kms_crypto_key.key) : ["${k}/signerVerifier", "${k}/viewer"]
+    ]))
+    error_message = "every key needs exactly a signerVerifier and a viewer binding"
   }
 
   assert {
-    condition = toset([for b in google_kms_crypto_key_iam_member.binding : b.crypto_key_id
-      if b.role == "roles/cloudkms.viewer" && b.member == "serviceAccount:${google_service_account.exchange.email}"
-    ]) == toset([for k in google_kms_crypto_key.key : k.id])
-    error_message = "exchange must hold viewer on every key"
+    condition     = length([for b in google_kms_crypto_key_iam_binding.binding : b if b.role == "roles/cloudkms.signerVerifier"]) == length(google_kms_crypto_key.key)
+    error_message = "signer bindings must equal the number of keys"
   }
 
   assert {
-    condition = length([for b in google_kms_crypto_key_iam_member.binding : b
-      if b.member == "serviceAccount:${google_service_account.exchange.email}" && b.role == "roles/cloudkms.importer"
-    ]) == 0 && google_kms_key_ring_iam_member.onboarding_importer.member != "serviceAccount:${google_service_account.exchange.email}"
-    error_message = "exchange must not hold the importer role"
+    condition = alltrue([for k, b in google_kms_crypto_key_iam_binding.binding :
+      b.role == "roles/cloudkms.signerVerifier" ? toset(b.members) == toset(["serviceAccount:${google_service_account.exchange.email}"]) : toset(b.members) == toset(["serviceAccount:${google_service_account.exchange.email}", "serviceAccount:${google_service_account.onboarding.email}"])
+    ])
+    error_message = "exchange alone signs; both identities view"
   }
 
   assert {
-    condition = alltrue([for b in google_secret_manager_secret_iam_member.binding :
-      b.role == "roles/secretmanager.secretAccessor" if b.member == "serviceAccount:${google_service_account.exchange.email}"
-    ]) && length([for b in google_secret_manager_secret_iam_member.binding : b if b.member == "serviceAccount:${google_service_account.exchange.email}"]) == 2
-    error_message = "exchange reads, and only reads, the two webhook secrets"
+    condition     = toset([for b in google_kms_crypto_key_iam_binding.binding : b.role]) == toset(["roles/cloudkms.signerVerifier", "roles/cloudkms.viewer"])
+    error_message = "no other role may be bound on a key (no importer on keys)"
   }
-}
-
-run "onboarding_cannot_sign" {
-  command = apply
 
   assert {
     condition     = google_kms_key_ring_iam_member.onboarding_importer.role == "roles/cloudkms.importer" && google_kms_key_ring_iam_member.onboarding_importer.member == "serviceAccount:${google_service_account.onboarding.email}"
-    error_message = "onboarding must hold importer on the key ring"
+    error_message = "onboarding holds importer on the key ring (C4), and only onboarding"
   }
 
   assert {
-    condition = toset([for b in google_kms_crypto_key_iam_member.binding : b.crypto_key_id
-      if b.role == "roles/cloudkms.viewer" && b.member == "serviceAccount:${google_service_account.onboarding.email}"
-    ]) == toset([for k in google_kms_crypto_key.key : k.id])
-    error_message = "onboarding must hold viewer on every key"
+    condition = toset([for k, b in google_secret_manager_secret_iam_member.binding : "${b.role}|${b.member}"]) == toset([
+      "roles/secretmanager.secretAccessor|serviceAccount:${google_service_account.exchange.email}",
+      "roles/secretmanager.secretVersionAdder|serviceAccount:${google_service_account.onboarding.email}",
+    ]) && length(google_secret_manager_secret_iam_member.binding) == 4
+    error_message = "exchange reads and onboarding adds versions, on both webhook secrets only"
   }
 
   assert {
-    condition = length([for b in google_kms_crypto_key_iam_member.binding : b
-      if b.member == "serviceAccount:${google_service_account.onboarding.email}" && b.role == "roles/cloudkms.signerVerifier"
-    ]) == 0
-    error_message = "onboarding must not hold signerVerifier"
+    condition     = toset([for k, b in google_secret_manager_secret_iam_member.binding : b.secret_id]) == toset([for s in google_secret_manager_secret.webhook : s.id])
+    error_message = "secret bindings must cover every webhook secret"
+  }
+}
+
+run "import_alert" {
+  command = plan
+
+  assert {
+    condition     = strcontains(google_logging_metric.key_import.filter, "CreateImportJob") && strcontains(google_logging_metric.key_import.filter, "ImportCryptoKeyVersion")
+    error_message = "the C4 import alert must match import jobs and imports"
   }
 
   assert {
-    condition = alltrue([for b in google_secret_manager_secret_iam_member.binding :
-      b.role == "roles/secretmanager.secretVersionAdder" if b.member == "serviceAccount:${google_service_account.onboarding.email}"
-    ]) && length([for b in google_secret_manager_secret_iam_member.binding : b if b.member == "serviceAccount:${google_service_account.onboarding.email}"]) == 2
-    error_message = "onboarding adds versions to, and only to, the two webhook secrets"
+    condition     = strcontains(google_monitoring_alert_policy.key_import.conditions[0].condition_threshold[0].filter, "user/ibroker-key-import")
+    error_message = "the alert policy must watch the import metric"
   }
 }
 

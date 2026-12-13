@@ -1,7 +1,4 @@
 mock_provider "aws" {
-  mock_resource "aws_iam_role" {
-    defaults = { arn = "arn:aws:iam::000000000000:role/mock" }
-  }
   mock_resource "aws_lambda_layer_version" {
     defaults = { arn = "arn:aws:lambda:eu-north-1:000000000000:layer:mock:1" }
   }
@@ -32,6 +29,28 @@ mock_provider "aws" {
 }
 mock_provider "archive" {}
 mock_provider "local" {}
+
+# The mock provider repeats one generated value per attribute, so instances that the checks must tell
+# apart get distinct ARNs.
+override_resource {
+  target = aws_iam_role.exchange
+  values = { arn = "arn:aws:iam::000000000000:role/exchange" }
+}
+
+override_resource {
+  target = aws_iam_role.onboarding
+  values = { arn = "arn:aws:iam::000000000000:role/onboarding" }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.webhook["152985083-deps-approve-webhook"]
+  values = { arn = "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps" }
+}
+
+override_resource {
+  target = aws_secretsmanager_secret.webhook["152985083-deps-approve-next-webhook"]
+  values = { arn = "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next" }
+}
 
 variables {
   ibroker_version = "v0.0.0-test"
@@ -105,71 +124,131 @@ run "webhook_secrets_only_for_webhook_roles" {
 }
 
 # apply against the mock provider: plan leaves the policy documents unknown
-run "exchange_cannot_import" {
+run "key_policies_name_only_the_two_roles" {
   command = apply
 
-
-  # positive twin: the statement exists, so the negative checks below cannot pass vacuously
   assert {
-    condition = length([for s in jsondecode(aws_iam_role_policy.exchange_kms[0].policy).Statement :
-      s if contains(s.Action, "kms:Sign") && contains(s.Action, "kms:DescribeKey")
-    ]) == 1
-    error_message = "exchange must be allowed kms:Sign and kms:DescribeKey"
+    condition     = length(aws_kms_external_key.key) == 4
+    error_message = "expected one key per slot"
+  }
+
+  # positive: every key's policy has exactly one exchange and one onboarding statement with the exact action sets
+  assert {
+    condition = alltrue([for k, v in aws_kms_external_key.key : length([
+      for s in jsondecode(v.policy).Statement : s
+      if s.Principal.AWS == aws_iam_role.exchange.arn && toset(s.Action) == toset(["kms:Sign", "kms:DescribeKey"])
+    ]) == 1])
+    error_message = "every key must allow the exchange role exactly kms:Sign and kms:DescribeKey"
   }
 
   assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.exchange_kms[0].policy).Statement : s.Resource])) == toset([for k in aws_kms_external_key.key : k.arn])
-    error_message = "exchange KMS access must be on exactly the key ARNs"
+    condition = alltrue([for k, v in aws_kms_external_key.key : length([
+      for s in jsondecode(v.policy).Statement : s
+      if s.Principal.AWS == aws_iam_role.onboarding.arn && toset(s.Action) == toset(["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"])
+    ]) == 1])
+    error_message = "every key must allow the onboarding role exactly the import actions"
   }
 
   assert {
-    condition = length([for s in jsondecode(aws_iam_role_policy.exchange_kms[0].policy).Statement :
-      s if length(setintersection(s.Action, ["kms:ImportKeyMaterial", "kms:GetParametersForImport", "kms:*", "*"])) > 0
-    ]) == 0
-    error_message = "exchange must not be able to import key material"
+    condition = alltrue([for k, v in aws_kms_external_key.key : toset([for s in jsondecode(v.policy).Statement : s.Principal.AWS]) == toset([
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root",
+      aws_iam_role.exchange.arn,
+      aws_iam_role.onboarding.arn,
+    ])])
+    error_message = "a key policy names only the account root and the two roles"
+  }
+
+  # negative: nobody else may sign or import, wildcards included
+  assert {
+    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
+      for s in jsondecode(v.policy).Statement : [
+        for a in s.Action : !(
+          a == "kms:Sign" || a == "kms:ImportKeyMaterial" || a == "kms:GetParametersForImport" ||
+          (endswith(a, "*") && (
+            startswith("kms:Sign", trimsuffix(a, "*")) ||
+            startswith("kms:ImportKeyMaterial", trimsuffix(a, "*")) ||
+            startswith("kms:GetParametersForImport", trimsuffix(a, "*"))
+          ))
+        )
+      ] if s.Principal.AWS == "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root"
+    ]]))
+    error_message = "the account root must not be able to sign or import"
   }
 
   assert {
-    condition = alltrue([for p in [
-      aws_iam_role_policy.exchange_data[0].policy,
-      aws_iam_role_policy.exchange_secrets[0].policy,
-      ] : !strcontains(p, "kms:ImportKeyMaterial") && !strcontains(p, "kms:GetParametersForImport")
-    ])
-    error_message = "no other exchange policy may grant import"
+    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
+      for s in jsondecode(v.policy).Statement : !contains(s.Action, "kms:ImportKeyMaterial")
+      if s.Principal.AWS == aws_iam_role.exchange.arn
+    ]]))
+    error_message = "exchange must not import"
+  }
+
+  assert {
+    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
+      for s in jsondecode(v.policy).Statement : !contains(s.Action, "kms:Sign")
+      if s.Principal.AWS == aws_iam_role.onboarding.arn
+    ]]))
+    error_message = "onboarding must not sign"
+  }
+
+  # IAM identity policies must not grant KMS at all
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.exchange_data.policy, aws_iam_role_policy.onboarding_data.policy],
+      [aws_iam_role_policy.exchange_secrets[0].policy, aws_iam_role_policy.onboarding_secrets[0].policy],
+    ) : !strcontains(p, "kms:")])
+    error_message = "identity policies must not mention KMS"
   }
 }
 
-# apply against the mock provider: plan leaves the policy documents unknown
-run "onboarding_cannot_sign" {
+run "webhook_secret_access" {
   command = apply
 
-
   assert {
-    condition = length([for s in jsondecode(aws_iam_role_policy.onboarding_kms[0].policy).Statement :
-      s if length(setsubtract(["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"], s.Action)) == 0
-    ]) == 1
-    error_message = "onboarding must be allowed to import and describe"
-  }
-
-  assert {
-    condition     = toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_kms[0].policy).Statement : s.Resource])) == toset([for k in aws_kms_external_key.key : k.arn])
-    error_message = "onboarding KMS access must be on exactly the key ARNs"
-  }
-
-  assert {
-    condition = length([for s in jsondecode(aws_iam_role_policy.onboarding_kms[0].policy).Statement :
-      s if length(setintersection(s.Action, ["kms:Sign", "kms:*", "*"])) > 0
-    ]) == 0
-    error_message = "onboarding must not be able to sign"
-  }
-
-  assert {
-    condition = alltrue([for p in [
-      aws_iam_role_policy.onboarding_data[0].policy,
-      aws_iam_role_policy.onboarding_secrets[0].policy,
-      ] : !strcontains(p, "kms:Sign")
+    condition = toset(flatten([for s in jsondecode(aws_iam_role_policy.exchange_secrets[0].policy).Statement : s.Action])) == toset(["secretsmanager:GetSecretValue"]) && toset(flatten([for s in jsondecode(aws_iam_role_policy.exchange_secrets[0].policy).Statement : s.Resource])) == toset([
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps",
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next",
     ])
-    error_message = "no other onboarding policy may grant signing"
+    error_message = "exchange reads, and only reads, the two webhook secrets"
+  }
+
+  assert {
+    condition = toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Action])) == toset(["secretsmanager:PutSecretValue"]) && toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Resource])) == toset([
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps",
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next",
+    ])
+    error_message = "onboarding writes, and only writes, the two webhook secrets"
+  }
+}
+
+run "audit_export_object_lock" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.audit_export.object_lock_enabled
+    error_message = "the audit export bucket needs Object Lock"
+  }
+
+  assert {
+    condition     = aws_s3_bucket_object_lock_configuration.audit_export.rule[0].default_retention[0].mode == "GOVERNANCE" && aws_s3_bucket_object_lock_configuration.audit_export.rule[0].default_retention[0].days == 365
+    error_message = "default retention is GOVERNANCE 365 days in dev"
+  }
+}
+
+run "function_logs_scoped" {
+  command = apply
+
+  assert {
+    condition = toset(keys(aws_iam_role_policy.function_logs)) == toset(["exchange", "onboarding"]) && alltrue([
+      for k, p in aws_iam_role_policy.function_logs :
+      toset(flatten([for s in jsondecode(p.policy).Statement : s.Action])) == toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+    ])
+    error_message = "each function role writes only its own function log group"
+  }
+
+  assert {
+    condition     = alltrue([for k, g in aws_cloudwatch_log_group.function : g.name == "/aws/lambda/ibroker-${k}"])
+    error_message = "function log groups are /aws/lambda/<function>"
   }
 }
 
@@ -191,8 +270,13 @@ run "aws_compute_off" {
   }
 
   assert {
-    condition     = output.exchange_url == null && output.exchange_identity == null
-    error_message = "compute outputs are null when disabled"
+    condition     = output.exchange_url == null && output.onboarding_url == null
+    error_message = "URLs are null when compute is disabled"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_log_group.function) == 0
+    error_message = "no function log groups without functions"
   }
 }
 
@@ -210,7 +294,7 @@ run "aws_compute_on" {
   }
 
   assert {
-    condition     = aws_iam_role.exchange[0].name != aws_iam_role.onboarding[0].name
+    condition     = aws_lambda_function.exchange[0].role == aws_iam_role.exchange.arn && aws_lambda_function.onboarding[0].role == aws_iam_role.onboarding.arn && aws_iam_role.exchange.arn != aws_iam_role.onboarding.arn
     error_message = "the two functions need separate roles"
   }
 

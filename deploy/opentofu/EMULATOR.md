@@ -15,7 +15,16 @@ Checked 2026-12-13 against emulator 1.0.1218:
 | CloudWatch Logs | applies, no drift |
 | S3 (Object Lock, public access block, bucket policy) | applies, no drift |
 | STS (caller identity) | applies, no drift |
-| IAM | not applied: roles exist only with compute |
+| IAM (roles, inline policies) | applies, no drift; the key policies name both roles |
 | Lambda, API Gateway | not supported (SP-3); gated behind `compute_enabled`, validated by `tofu test` only |
 
 `envs/aws-dev` in `identity-broker-deploy` applies the same module the same way.
+
+## Not verified against any real cloud
+
+Left for SP-1, not guessed at:
+
+- GCP: whether `roles/cloudkms.importer` on the key ring is enough for `CreateImportJob` and `ImportCryptoKeyVersion`,
+  or a per-key binding works (C4).
+- GCP: the key-import log metric and alert (`resource.type="global"`, the audit log filter) are untested.
+- AWS: key policies that name roles are only checked by the emulator, not by real KMS policy validation.

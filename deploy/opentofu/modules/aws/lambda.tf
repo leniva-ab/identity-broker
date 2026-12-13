@@ -38,7 +38,7 @@ resource "aws_lambda_function" "exchange" {
   count = local.compute
 
   function_name    = "${var.name_prefix}-exchange"
-  role             = aws_iam_role.exchange[0].arn
+  role             = aws_iam_role.exchange.arn
   runtime          = "provided.al2023"
   architectures    = ["arm64"]
   handler          = "bootstrap"
@@ -55,6 +55,8 @@ resource "aws_lambda_function" "exchange" {
     }
   }
 
+  depends_on = [aws_cloudwatch_log_group.function]
+
   lifecycle {
     precondition {
       condition     = var.lambda_zip != null
@@ -67,7 +69,7 @@ resource "aws_lambda_function" "onboarding" {
   count = local.compute
 
   function_name    = "${var.name_prefix}-onboarding"
-  role             = aws_iam_role.onboarding[0].arn
+  role             = aws_iam_role.onboarding.arn
   runtime          = "provided.al2023"
   architectures    = ["arm64"]
   handler          = "bootstrap"
@@ -83,6 +85,8 @@ resource "aws_lambda_function" "onboarding" {
       IBROKER_CONFIG = "/opt/ibroker/config.yaml"
     }
   }
+
+  depends_on = [aws_cloudwatch_log_group.function]
 
   lifecycle {
     precondition {

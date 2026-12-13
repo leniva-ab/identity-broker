@@ -14,11 +14,11 @@ output "key_refs" {
 }
 
 output "exchange_identity" {
-  description = "ARN of the exchange IAM role; null when compute is disabled."
-  value       = var.compute_enabled ? aws_iam_role.exchange[0].arn : null
+  description = "ARN of the exchange IAM role."
+  value       = aws_iam_role.exchange.arn
 }
 
 output "onboarding_identity" {
-  description = "ARN of the onboarding IAM role; null when compute is disabled."
-  value       = var.compute_enabled ? aws_iam_role.onboarding[0].arn : null
+  description = "ARN of the onboarding IAM role."
+  value       = aws_iam_role.onboarding.arn
 }

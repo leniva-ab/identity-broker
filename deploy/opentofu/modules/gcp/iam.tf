@@ -9,11 +9,11 @@ resource "google_service_account" "onboarding" {
 }
 
 locals {
+  # Authoritative per key and role: no other member can hold the role on a key.
   key_bindings = merge([
     for ref in local.key_refs : {
-      "${ref}/exchange/signerVerifier" = { key = ref, member = local.exchange_member, role = "roles/cloudkms.signerVerifier" }
-      "${ref}/exchange/viewer"         = { key = ref, member = local.exchange_member, role = "roles/cloudkms.viewer" }
-      "${ref}/onboarding/viewer"       = { key = ref, member = local.onboarding_member, role = "roles/cloudkms.viewer" }
+      "${ref}/signerVerifier" = { key = ref, role = "roles/cloudkms.signerVerifier", members = [local.exchange_member] }
+      "${ref}/viewer"         = { key = ref, role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] }
     }
   ]...)
 
@@ -25,12 +25,12 @@ locals {
   ]...)
 }
 
-resource "google_kms_crypto_key_iam_member" "binding" {
+resource "google_kms_crypto_key_iam_binding" "binding" {
   for_each = local.key_bindings
 
   crypto_key_id = google_kms_crypto_key.key[each.value.key].id
   role          = each.value.role
-  member        = each.value.member
+  members       = each.value.members
 }
 
 # CreateImportJob has the key ring as its parent, so a per-key binding cannot authorize it

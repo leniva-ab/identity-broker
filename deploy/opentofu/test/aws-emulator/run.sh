@@ -13,7 +13,7 @@ work=$(mktemp -d)
 mkdir -p bin
 
 teardown() {
-  "$COMPOSE" --profile aws down -v
+  "$COMPOSE" --profile aws down -v || echo "compose down failed" >&2
   rm -rf "$work"
 }
 trap teardown EXIT
