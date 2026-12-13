@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin
+.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -63,3 +63,27 @@ test-emulators-aws:
 # Upstream has no versioned URL and releases about daily, so the pin goes stale; run this to bump.
 aws-emulator-pin:
 	test/emulators/aws/pin.sh
+
+TOFU ?= tofu
+TERRAFORM ?= terraform
+IAC_MODULES := deploy/opentofu/modules/gcp deploy/opentofu/modules/aws
+IAC_DIRS := $(IAC_MODULES) deploy/opentofu/test/aws-emulator
+
+# Terraform is a compatibility check only (R7): it runs in a temporary copy without the OpenTofu
+# lock files, so it never rewrites the committed ones.
+iac-lint:
+	$(TOFU) fmt -check -recursive deploy/opentofu
+	@for d in $(IAC_DIRS); do $(TOFU) -chdir=$$d init -backend=false -input=false >/dev/null || exit 1; $(TOFU) -chdir=$$d validate || exit 1; done
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; cp -R deploy "$$tmp/"; \
+	find "$$tmp" \( -name .terraform -o -name .terraform.lock.hcl \) -prune -exec rm -rf {} +; \
+	for d in $(IAC_DIRS); do $(TERRAFORM) -chdir="$$tmp/$$d" init -backend=false -input=false >/dev/null || exit 1; $(TERRAFORM) -chdir="$$tmp/$$d" validate || exit 1; done
+
+iac-test:
+	@for d in $(IAC_MODULES); do $(TOFU) -chdir=$$d init -backend=false -input=false >/dev/null || exit 1; $(TOFU) -chdir=$$d test || exit 1; done
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; cp -R deploy "$$tmp/"; \
+	find "$$tmp" \( -name .terraform -o -name .terraform.lock.hcl \) -prune -exec rm -rf {} +; \
+	for d in $(IAC_MODULES); do $(TERRAFORM) -chdir="$$tmp/$$d" init -backend=false -input=false >/dev/null || exit 1; $(TERRAFORM) -chdir="$$tmp/$$d" test || exit 1; done
+
+# Applies modules/aws (compute off) to the local AWS emulator and requires a second plan with no changes.
+iac-emulator-aws:
+	COMPOSE="$(COMPOSE)" TOFU="$(TOFU)" deploy/opentofu/test/aws-emulator/run.sh

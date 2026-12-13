@@ -21,6 +21,31 @@ jobs:
           go-version-file: go.mod
       - run: make lint
 
+  iac:
+    name: iac (opentofu and terraform)
+    runs-on: ubuntu-latest
+    env:
+      MISE_VERSION: v2026.12.7
+      MISE_SHA256: 76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mise
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/mise" "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $HOME/.local/bin/mise" | sha256sum --check --strict
+          chmod +x "$HOME/.local/bin/mise"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install pinned tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise trust
+          mise install opentofu terraform
+      - run: mise x -- make iac-lint iac-test
+
   test:
     runs-on: ubuntu-latest
     steps:

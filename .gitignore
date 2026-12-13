@@ -4,3 +4,8 @@
 .superpowers/
 /bin/
 coverage.out
+.terraform/
+*.tfstate
+*.tfstate.*
+.ibroker-layer/
+.ibroker-layer.zip
