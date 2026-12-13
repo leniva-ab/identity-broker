@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build release-build release-test lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
+.PHONY: lint-sh build release-build release-test lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -24,7 +24,10 @@ release-build:
 release-test:
 	test/release/release_build_test.sh
 
-lint:
+lint-sh:
+	shellcheck -x -P SCRIPTDIR test/spikes/phase2/*.sh
+
+lint: lint-sh
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
 	go vet -tags e2e ./test/e2e/...

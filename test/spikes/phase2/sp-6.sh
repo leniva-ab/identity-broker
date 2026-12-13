@@ -18,9 +18,10 @@ sp_row "DELETE /installation/token" "$STATUS"
 revoked=$STATUS
 t0=$(now_ms)
 deadline=$((SECONDS + 30))
-until gh_call GET /installation/repositories && [ "$STATUS" = 401 ]; do
-  [ $SECONDS -lt $deadline ] && continue
-  break
+gh_call GET /installation/repositories
+until [ "$STATUS" = 401 ] || [ $SECONDS -ge $deadline ]; do
+  pace
+  gh_call GET /installation/repositories
 done
 elapsed=$(($(now_ms) - t0))
 sp_row "poll GET /installation/repositories until 401 (30 s deadline)" "$STATUS after ${elapsed} ms"

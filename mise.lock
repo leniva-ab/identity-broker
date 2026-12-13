@@ -7,7 +7,25 @@ version = "0.39.1"
 backend = "aqua:docker/buildx"
 specifiers = ["0.39.1"]
 
+[tools."aqua:docker/buildx"."platforms.linux-arm64"]
+checksum = "sha256:05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8"
+url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64"
+url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769011475"
+provenance = "cosign"
+
+[tools."aqua:docker/buildx"."platforms.linux-arm64-musl"]
+checksum = "sha256:05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8"
+url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-arm64"
+url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769011475"
+provenance = "cosign"
+
 [tools."aqua:docker/buildx"."platforms.linux-x64"]
+checksum = "sha256:903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
+url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64"
+url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769011482"
+provenance = "cosign"
+
+[tools."aqua:docker/buildx"."platforms.linux-x64-musl"]
 checksum = "sha256:903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
 url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64"
 url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769011482"
@@ -18,6 +36,65 @@ checksum = "sha256:7a7f10602f0826d36b046e8db012b4cbfaa4ba56f9d2a5d374fe5bb7ae864
 checksum_source = "mise-versions"
 url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.darwin-arm64"
 url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769871902"
+
+[tools."aqua:docker/buildx"."platforms.macos-x64"]
+checksum = "sha256:52f6c18ba57d1d103aaaecd9c38087af124909c83aa8aa66fd6f130fc6c0619d"
+checksum_source = "mise-versions"
+url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.darwin-amd64"
+url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769871908"
+
+[tools."aqua:docker/buildx"."platforms.windows-x64"]
+checksum = "sha256:4a665d2c71f6f87a42313cb8847b8e834e2dfb1626a1b57fcdbaacf41a6c8387"
+checksum_source = "mise-versions"
+url = "https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.windows-amd64.exe"
+url_api = "https://api.github.com/repos/docker/buildx/releases/assets/769871906"
+
+[[tools."aqua:koalaman/shellcheck"]]
+version = "0.12.0"
+backend = "aqua:koalaman/shellcheck"
+specifiers = ["0.12.0"]
+
+[tools."aqua:koalaman/shellcheck"."platforms.linux-arm64"]
+checksum = "sha256:ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.aarch64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569078"
+
+[tools."aqua:koalaman/shellcheck"."platforms.linux-arm64-musl"]
+checksum = "sha256:ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.aarch64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569078"
+
+[tools."aqua:koalaman/shellcheck"."platforms.linux-x64"]
+checksum = "sha256:28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569156"
+
+[tools."aqua:koalaman/shellcheck"."platforms.linux-x64-musl"]
+checksum = "sha256:28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569156"
+
+[tools."aqua:koalaman/shellcheck"."platforms.macos-arm64"]
+checksum = "sha256:4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.aarch64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569010"
+
+[tools."aqua:koalaman/shellcheck"."platforms.macos-x64"]
+checksum = "sha256:31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.darwin.x86_64.tar.xz"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569011"
+
+[tools."aqua:koalaman/shellcheck"."platforms.windows-x64"]
+checksum = "sha256:42c9b96f4fe8a066c2895af28eb6ddfc95cc90ec17d0b7ddb8ced40237418507"
+checksum_source = "mise-versions"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.zip"
+url_api = "https://api.github.com/repos/koalaman/shellcheck/releases/assets/825569174"
 
 [[tools.docker-cli]]
 version = "29.10.2"
@@ -217,10 +294,30 @@ version = "1.17.3"
 backend = "aqua:hashicorp/terraform"
 specifiers = ["1.17.3"]
 
+[tools.terraform."platforms.linux-arm64"]
+checksum = "sha256:f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db"
+url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_arm64.zip"
+
+[tools.terraform."platforms.linux-arm64-musl"]
+checksum = "sha256:f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db"
+url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_arm64.zip"
+
 [tools.terraform."platforms.linux-x64"]
+checksum = "sha256:c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
+url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip"
+
+[tools.terraform."platforms.linux-x64-musl"]
 checksum = "sha256:c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510"
 url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip"
 
 [tools.terraform."platforms.macos-arm64"]
 checksum = "sha256:1ec818694f4905a016f34daf131ea6e8a058d1c8fb031eca3b63a19d1f22d184"
 url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_darwin_arm64.zip"
+
+[tools.terraform."platforms.macos-x64"]
+checksum = "sha256:f5dc415ff9368b0856f3c97c90191bf4715f9f9cfcbd6e9c9926515cd1f9f2c4"
+url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_darwin_amd64.zip"
+
+[tools.terraform."platforms.windows-x64"]
+checksum = "sha256:21755094fca331f6e29c07f8cb43fbf2827416ed35798eea32fcf6dade10b1b9"
+url = "https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_windows_amd64.zip"

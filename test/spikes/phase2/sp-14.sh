@@ -16,9 +16,12 @@ created=$STATUS
 sp_row "POST /orgs/$ORG/repos $name" "$created $(jq -c '.message // empty' <<<"$BODY")"
 listed=no deleted=skipped
 if [ "$created" = 201 ]; then
-  gh_call GET /installation/repositories
-  jq -e --arg n "$name" '.repositories | any(.name == $n)' <<<"$BODY" >/dev/null && listed=yes
-  sp_row "new repository in GET /installation/repositories" "$listed"
+  # The token is limited to $SPIKE_A and lists only it, so the listing comes from the owner session.
+  inst=$(gh api "orgs/$ORG/installations" --jq '.installations[] | select(.app_slug == "'"$ORG"'-org-admin") | .id')
+  [ -n "$inst" ] || die "installation of $ORG-org-admin not found"
+  names=$(gh api "user/installations/$inst/repositories" --paginate --jq '.repositories[].name')
+  if grep -qx "$name" <<<"$names"; then listed=yes; fi
+  sp_row "new repository in the installation's repositories (owner session)" "$listed"
   gh_call DELETE "/repos/$ORG/$name"
   deleted=$STATUS
   sp_row "DELETE /repos/$ORG/$name" "$deleted"

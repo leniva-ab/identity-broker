@@ -21,7 +21,8 @@ req=$(jq -n --arg a "$SPIKE_A" '{repositories: [$a], permissions: {pull_requests
 if mint pr-author <(claims pr-author) <(echo "$req"); then sp_row "mint pr-author (pull_requests: write)" "200 $BODY"; else sp_row "mint pr-author" "denied: $BODY"; fi
 [ -n "$TOKEN" ] || { sp_end FAIL "The App token could not be minted; the approval path is untested."; exit 1; }
 gh_call POST "/repos/$ORG/$SPIKE_A/pulls/$pr/reviews" '{"event":"APPROVE"}'
-sp_row "POST pulls/$pr/reviews event=APPROVE" "$STATUS"
+review=$STATUS
+sp_row "POST pulls/$pr/reviews event=APPROVE" "$review"
 revoke >/dev/null
 sp_row "DELETE /installation/token" "$STATUS"
 
@@ -31,7 +32,7 @@ state=$(jq -r .mergeStateStatus <<<"$view")
 sp_row "gh pr view --json reviewDecision,mergeStateStatus" "reviewDecision=$decision mergeStateStatus=$state"
 gh api -X PATCH "repos/$ORG/$SPIKE_A/pulls/$pr" -f state=closed >/dev/null
 ruleset_clear "$SPIKE_A"
-if [ "$STATUS" = 200 ] && [ "$decision" = APPROVED ] && [ "$state" != BLOCKED ]; then
+if [ "$review" = 200 ] && [ "$decision" = APPROVED ] && [ "$state" != BLOCKED ]; then
   sp_end PASS "The pr-author App satisfies a one-approval rule, so §7A's approval path holds."
 else
   sp_end FAIL "An App approval does not unblock the PR; the approval design in §7A needs another actor."

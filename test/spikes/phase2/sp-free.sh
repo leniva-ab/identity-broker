@@ -9,10 +9,11 @@ sp_begin free "GitHub Free gaps on the private repositories, and the fail-closed
 priv=(identity-broker-policy org-config identity-broker-deploy platform-manifest)
 for r in "${priv[@]}"; do
   if [ "${SPIKE_OFFLINE:-}" = 1 ]; then sp_row "gh api repos/$ORG/$r/rulesets" "skipped (offline)"; continue; fi
-  out=$(gh api "repos/$ORG/$r/rulesets" 2>&1 || true)
-  sp_row "gh api repos/$ORG/$r/rulesets" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"
-  out=$(gh api "repos/$ORG/$r/environments" 2>&1 || true)
-  sp_row "gh api repos/$ORG/$r/environments" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-160)"
+  # Only the HTTP status line is recorded: the response bodies of private repositories stay out of the file.
+  for ep in rulesets environments; do
+    st=$({ gh api -i "repos/$ORG/$r/$ep" 2>&1 || true; } | head -1 | tr -d '\r')
+    sp_row "gh api repos/$ORG/$r/$ep" "${st:-no answer}"
+  done
 done
 
 # R1 evidence. The audit's matcher tells the ref rule from every other mismatch (they share the
@@ -26,9 +27,11 @@ for prot in false true; do
   aid=$(jq -r .audit_id <<<"$BODY")
   m=$(matcher_of "$aid")
   sp_row "mint pr-author, ref_protected: $prot" "$STATUS $(jq -r .reason <<<"$BODY"), matcher $m"
+  status=$STATUS
+  if [ "$status" = 200 ]; then revoke >/dev/null; fi
   case $prot in
-    false) [ "$STATUS" = 403 ] && [ "$m" = protected_ref ] || ok=0 ;;
-    true) [ "$STATUS" = 403 ] && [ "$m" = registration ] || [ "$STATUS" = 200 ] || ok=0 ;;
+    false) [ "$status" = 403 ] && [ "$m" = protected_ref ] || ok=0 ;;
+    true) [ "$status" = 403 ] && [ "$m" = registration ] || [ "$status" = 200 ] || ok=0 ;;
   esac
 done
 if [ "$ok" = 1 ] && [ "${SPIKE_OFFLINE:-}" = 1 ]; then

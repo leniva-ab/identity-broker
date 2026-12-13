@@ -23,7 +23,12 @@ for branch in main sp8-unprotected; do
   before=$(latest "$branch")
   gh workflow run call-claims.yml --repo "$ORG/$SPIKE_A" --ref "$branch"
   run=$before
-  until [ "$run" != "$before" ]; do run=$(latest "$branch"); done
+  deadline=$((SECONDS + 120))
+  until [ "$run" != "$before" ]; do
+    [ $SECONDS -lt $deadline ] || die "no run appeared for $branch"
+    pace
+    run=$(latest "$branch")
+  done
   gh run watch "$run" --repo "$ORG/$SPIKE_A" --exit-status >/dev/null || true
   line=$(gh run view "$run" --repo "$ORG/$SPIKE_A" --log | grep -o 'CLAIM .*' | head -1 || true)
   sp_row "run $run on $branch" "${line:-no CLAIM line}"

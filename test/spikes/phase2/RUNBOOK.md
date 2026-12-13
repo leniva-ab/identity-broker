@@ -21,8 +21,9 @@ Nothing here has been run against real GitHub yet. The kit was built and tested 
 1. `muximate profile` prints `personal`. Show URLs with `muximate cmux-browser-open '<URL>'`, never `open`.
 2. Colima is up (`export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock`; `lib.sh` sets it
    when the socket exists). Stop the root compose stack first: it also publishes `127.0.0.1:8080`.
-3. The owner's `gh` session is logged in with `repo`, `workflow` and `admin:org` (and `delete_repo`
-   for clean-up). The agent token is not used: it cannot delete repositories (R6).
+3. The owner's `gh` session is logged in with `repo`, `workflow` and `admin:org`. The agent token
+   is not used: it cannot delete repositories (R6), and the scripts never delete repositories
+   except `ibroker-sp14-<date>`, which the `org-admin` App deletes itself.
 4. `jq`, `perl`, `curl`, `go`, `docker-compose`, and `tofu` (SP-7) are installed.
 5. The repositories `leniva-ab/identity-broker-policy`, `shared-workflows`, `repo-templates`,
    `org-config` and `platform-manifest` exist. Release `v0.1.0-alpha.1` exists.
@@ -30,6 +31,13 @@ Nothing here has been run against real GitHub yet. The kit was built and tested 
    Create it once: `gh repo create aydabd/ibroker-spike-user --public --add-readme`.
 
 All commands below run from the repository root. `L=test/spikes/phase2` and `lib.sh` is `$L/lib.sh`.
+
+## Risk: the fake OIDC control port
+
+`fakes` publishes a plain-HTTP control API on `127.0.0.1:19091` with no authentication. Anyone who
+can reach it can sign OIDC tokens with any claims and mint tokens from the Apps onboarded in this
+session. It is loopback-only and exists only while the session runs; do not forward the port, do
+not run the session on a shared machine, and run `lib.sh down` when done.
 
 ## One session
 
@@ -97,8 +105,9 @@ for the audited callback. The owner then does exactly this:
    (`leniva-ab-<role>`). Click **Create GitHub App**.
 2. GitHub redirects to `http://127.0.0.1:8080/v1/apps/callback?...`. The page says "App registered."
    The script prints `callback accepted for <role>, App ID <id>`.
-3. Install the App: `https://github.com/apps/leniva-ab-<role>/installations/new`. Pick `leniva-ab`,
-   **Only select repositories**, choose `ibroker-spike-a` and `ibroker-spike-b`, click **Install**.
+3. Install the App with the URL the script prints:
+   `https://github.com/apps/leniva-ab-<role>/installations/new/permissions?target_id=<owner id>`
+   (owner ID 152985083 for `leniva-ab`). Pick `leniva-ab`, **Only select repositories**, choose `ibroker-spike-a` and `ibroker-spike-b`, click **Install**.
    (For `org-admin` on SP-14 this is the "selected repos" install.)
 
 Roles and where they are used:
@@ -147,7 +156,9 @@ Owner step for deploy-gate (SP-11, SP-16b and c): `ibroker-spike-a` needs the en
 `https://github.com/leniva-ab/ibroker-spike-a/settings/environments` -> `gcp-dev` -> **Deployment
 protection rules** -> tick `leniva-ab-deploy-gate` -> **Save protection rules**. Open it with
 `muximate cmux-browser-open 'https://github.com/leniva-ab/ibroker-spike-a/settings/environments'`.
-Run `sp-11.sh` once so the environment exists, enable the rule, then run it again.
+Run `sp-11.sh` once so the environment exists, enable the rule, then run it again. `lib.sh repos`
+deletes the environments, so after every reset the owner must create `gcp-dev` again (`sp-11.sh`
+does) and re-enable the protection rule by hand.
 
 ```sh
 test/spikes/phase2/sp-11.sh        # deploy gcp-dev; audit approved/rejected; latency
@@ -181,6 +192,8 @@ needs the owner's approval (N9).
 - Broker restart (loses all Apps): `lib.sh down`, then delete every App it created at
   `https://github.com/organizations/leniva-ab/settings/apps` (for each: **Advanced** -> **Delete
   GitHub App**) and the `aydabd` one at `https://github.com/settings/apps`. Then `lib.sh up`.
+- SP-5 leaves no broker state but the App `ibroker-sp5-probe-<date>` may survive a failed run: delete
+  it at `https://github.com/organizations/leniva-ab/settings/apps` the same way.
 - SP-14 leaves nothing when it passes. If the delete failed, delete `leniva-ab/ibroker-sp14-<date>` by hand (N7).
 - Finish: `lib.sh down`. The Apps stay on GitHub until the owner deletes them.
 
@@ -188,10 +201,12 @@ needs the owner's approval (N9).
 
 ```sh
 go test ./test/spikes/phase2/...                                    # smeefwd body bytes, appprobe never writes the PEM
-uvx shellcheck-py -x -P SCRIPTDIR test/spikes/phase2/*.sh           # or shellcheck, if installed
+make lint-sh                                                        # shellcheck, pinned in mise.toml
 test/spikes/phase2/lib.sh selftest                                  # offline: bundles, broker start, /healthz, SP-free part 2, then down
 ```
 
 `selftest` needs `SPIKE_ID_*` overrides for repositories that do not exist yet; it sets
 placeholders itself and skips every GitHub call (`SPIKE_OFFLINE=1`). It is the only path that
-tears the broker down by itself.
+tears a broker down by itself. It uses its own state directory (`bin/spikes-selftest`), compose
+project (`ibroker-phase2-selftest`) and control port (19092), never writes a smee channel, and
+refuses to run while a session broker answers on `127.0.0.1:8080`.

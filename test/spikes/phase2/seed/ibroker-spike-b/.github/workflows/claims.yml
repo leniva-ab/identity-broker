@@ -2,6 +2,8 @@
 name: claims
 on:
   workflow_call:
+permissions: {}
+
 jobs:
   claims:
     runs-on: ubuntu-latest

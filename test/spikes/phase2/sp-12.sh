@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# SP-12 (with owner, separate cmux terminal; Apps org-admin for  and for the user aydabd): which webhook events arrive per owner kind.
+# SP-12 (with owner, separate cmux terminal; Apps org-admin for leniva-ab and for the user aydabd): which webhook events arrive per owner kind.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
 
 need_role org-admin
-user_repo=${SPIKE_USER_REPO:-$USER_OWNER/ibroker-spike-user}
+user_repo=$USER_OWNER/ibroker-spike-user
 sp_begin 12 "Webhook events per owner kind (organization vs user)" \
   "org-admin onboarded for $ORG and for the user $USER_OWNER (lib.sh onboard org-admin start aydabd), both installed on their spike repositories; webhooks over smee.io. The user half uses the public scratch repository $user_repo (owner creates it once)."
 mark() { audit | jq -s '[.[] | select(.Kind == "webhook")] | length'; }
@@ -16,7 +16,7 @@ org_id=$(uid "$ORG")
 user_id=$(uid "$USER_OWNER")
 waitfor() { # waitfor <n> <what>: until n more webhook records exist
   local want=$(( $1 + ${2:-1} )) deadline=$((SECONDS + 90))
-  until [ "$(mark)" -ge "$want" ]; do [ $SECONDS -lt $deadline ] || return 1; done
+  until [ "$(mark)" -ge "$want" ]; do [ $SECONDS -lt $deadline ] || return 1; pace; done
 }
 
 m=$(mark)

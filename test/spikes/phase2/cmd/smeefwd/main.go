@@ -1,7 +1,9 @@
 // Command smeefwd forwards the events of a smee.io channel to the broker's webhook endpoint.
 // It exists because the stock smee client re-serializes the body with JSON.stringify; this one
 // copies the bytes of the event's "body" member as they arrive (json.RawMessage, never decoded),
-// so the X-Hub-Signature-256 header still matches. Test tooling for the Phase 2 spikes only.
+// so the X-Hub-Signature-256 header still matches, provided smee's own serialization of the
+// stored payload keeps GitHub's bytes (R4: not proven, see the RUNBOOK). Test tooling for the
+// Phase 2 spikes only.
 package main
 
 import (
@@ -21,12 +23,31 @@ import (
 	"time"
 )
 
+// maxLine bounds one SSE line; GitHub's webhook payload limit is 25 MiB.
+var maxLine = 25 << 20
+
+// deliver has a timeout; the stream client has none because the stream is meant to stay open.
+var deliver = &http.Client{Timeout: 30 * time.Second}
+
+const smeePrefix = "https://smee.io/"
+
+func checkSource(u string) error {
+	if !strings.HasPrefix(u, smeePrefix) || len(u) == len(smeePrefix) {
+		return fmt.Errorf("source must be a %s<channel> URL", smeePrefix)
+	}
+	return nil
+}
+
 func main() {
 	source := flag.String("source", os.Getenv("SMEE_URL"), "smee.io channel URL (default $SMEE_URL)")
 	target := flag.String("target", "http://ibroker:8080/v1/webhooks/github", "broker webhook URL")
 	flag.Parse()
 	if *source == "" {
 		fmt.Fprintln(os.Stderr, "smeefwd: -source or SMEE_URL is required")
+		os.Exit(2)
+	}
+	if err := checkSource(*source); err != nil {
+		fmt.Fprintln(os.Stderr, "smeefwd:", err)
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -67,29 +88,29 @@ func stream(ctx context.Context, source, target string, log io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("smee answered %d", resp.StatusCode)
 	}
-	r := bufio.NewReader(resp.Body)
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, min(64<<10, maxLine)), maxLine)
 	var data []byte
-	for {
-		line, err := r.ReadBytes('\n')
-		line = bytes.TrimRight(line, "\r\n")
+	for sc.Scan() {
+		line := sc.Bytes()
 		switch {
-		case len(line) == 0 && err == nil:
+		case len(line) == 0:
 			if len(data) > 0 {
 				forward(ctx, data, target, log)
 				data = nil
 			}
 		case bytes.HasPrefix(line, []byte("data:")):
-			v := bytes.TrimPrefix(line, []byte("data:"))
-			v = bytes.TrimPrefix(v, []byte(" "))
+			v := bytes.TrimPrefix(bytes.TrimPrefix(line, []byte("data:")), []byte(" "))
 			if len(data) > 0 {
 				data = append(data, '\n')
 			}
 			data = append(data, v...)
 		}
-		if err != nil {
-			return err
-		}
 	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return io.EOF
 }
 
 // forward posts one event. Events without a body (ready, ping) are skipped.
@@ -118,7 +139,7 @@ func forward(ctx context.Context, data []byte, target string, log io.Writer) {
 			req.Header.Set(k, v)
 		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := deliver.Do(req)
 	if err != nil {
 		fmt.Fprintf(log, "smeefwd: deliver %s: %v\n", req.Header.Get("X-GitHub-Delivery"), err)
 		return

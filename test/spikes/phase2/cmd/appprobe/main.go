@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -70,6 +71,9 @@ func serve(c config) error {
 	select {
 	case <-p.done:
 	case <-ctx.Done():
+	case <-time.After(15 * time.Minute):
+		fmt.Fprintln(c.out, "appprobe: no callback within 15 minutes")
+		p.err = errors.New("timed out waiting for the owner")
 	}
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -85,6 +89,7 @@ type probe struct {
 	state    string
 	redirect string
 	done     chan struct{}
+	once     sync.Once
 	err      error
 }
 
@@ -124,15 +129,18 @@ func (p *probe) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad state or code", http.StatusBadRequest)
 		return
 	}
-	select {
-	case <-p.done:
+	first := false
+	p.once.Do(func() {
+		first = true
+		p.err = p.run(r.Context(), q.Get("code"))
+		close(p.done)
+	})
+	if !first {
 		http.Error(w, "already used", http.StatusConflict)
 		return
-	default:
 	}
-	p.err = p.run(r.Context(), q.Get("code"))
-	close(p.done)
 	if p.err != nil {
+		fmt.Fprintln(p.c.out, "FAIL:", p.err)
 		http.Error(w, "probe failed, see the terminal", http.StatusInternalServerError)
 		return
 	}
@@ -160,7 +168,18 @@ func (p *probe) run(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
-	status, err := p.status(ctx, http.MethodDelete, "/app", jwt)
+	// Positive control: GET /app with the JWT must work before the delete, so a 401 or 404 after it
+	// means the App is gone, not that the JWT or the request was wrong. (An anonymous GET
+	// /apps/<slug> is 404 for any private App, so it proves nothing.)
+	status, err := p.status(ctx, http.MethodGet, "/app", jwt)
+	fmt.Fprintf(p.c.out, "GET /app before delete: %d\n", status)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("GET /app answered %d before the delete, want 200", status)
+	}
+	status, err = p.status(ctx, http.MethodDelete, "/app", jwt)
 	fmt.Fprintf(p.c.out, "DELETE /app: %d\n", status)
 	if err != nil {
 		return err
@@ -168,13 +187,13 @@ func (p *probe) run(ctx context.Context, code string) error {
 	if status != http.StatusNoContent {
 		return fmt.Errorf("DELETE /app answered %d, want 204", status)
 	}
-	status, err = p.status(ctx, http.MethodGet, "/apps/"+url.PathEscape(conv.Slug), "")
-	fmt.Fprintf(p.c.out, "GET /apps/%s: %d\n", conv.Slug, status)
+	status, err = p.status(ctx, http.MethodGet, "/app", jwt)
+	fmt.Fprintf(p.c.out, "GET /app after delete: %d\n", status)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusNotFound {
-		return fmt.Errorf("GET /apps/%s answered %d, want 404", conv.Slug, status)
+	if status != http.StatusUnauthorized && status != http.StatusNotFound {
+		return fmt.Errorf("GET /app answered %d after the delete, want 401 or 404", status)
 	}
 	fmt.Fprintln(p.c.out, "PASS: an App deletes itself with its own JWT")
 	return nil

@@ -3,6 +3,8 @@
 name: sp13-check
 on:
   pull_request:
+permissions: {}
+
 jobs:
   post:
     runs-on: ubuntu-latest

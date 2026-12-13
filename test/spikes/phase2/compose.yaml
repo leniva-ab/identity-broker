@@ -60,7 +60,7 @@ services:
       dockerfile: test/spikes/phase2/Dockerfile.smeefwd
     restart: unless-stopped
     environment:
-      SMEE_URL: ${SMEE_URL:-https://smee.io/unset}
+      SMEE_URL: ${SMEE_URL:?set by lib.sh up}
     command: ["-target", "http://ibroker:8080/v1/webhooks/github"]
     depends_on:
       - ibroker

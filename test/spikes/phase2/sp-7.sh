@@ -10,7 +10,8 @@ src=${SPIKE_ORG_CONFIG:-$ROOT/../org-config}
 sp_begin 7 "tofu init pulls the pinned github provider from registry.opentofu.org" \
   "A copy of the org-config checkout in a scratch directory, \`tofu init -backend=false\` (no state, no credentials)."
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# shellcheck disable=SC2016
+SP_CLEANUP='rm -rf "$work"'
 cp -R "$src/." "$work/"
 rm -rf "$work/.terraform" "$work/.git"
 rc=0

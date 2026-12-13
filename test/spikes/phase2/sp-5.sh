@@ -7,18 +7,25 @@ set -euo pipefail
 sp_begin 5 "An App deletes itself with DELETE /app" \
   "appprobe (R5) makes a throwaway App through the manifest flow on 127.0.0.1:8090 and keeps its key in memory only. It is not a broker role."
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+# shellcheck disable=SC2016
+SP_CLEANUP='rm -f "$log"'
 (cd "$ROOT" && go run ./test/spikes/phase2/cmd/appprobe -probe delete-app -org "$ORG") >"$log" 2>&1 &
 probe=$!
-until grep -q '^open http' "$log"; do kill -0 "$probe" 2>/dev/null || { cat "$log" >&2; die "appprobe stopped"; }; done
+deadline=$((SECONDS + 120))
+until grep -q '^open http' "$log"; do
+  kill -0 "$probe" 2>/dev/null || { cat "$log" >&2; die "appprobe stopped"; }
+  [ $SECONDS -lt $deadline ] || die "appprobe did not start within 2 minutes"
+  pace
+done
 muximate cmux-browser-open http://127.0.0.1:8090/ || echo "open http://127.0.0.1:8090/ yourself"
 echo "Click 'Continue to GitHub', then 'Create GitHub App'." >&2
 rc=0
 wait "$probe" || rc=$?
 while IFS= read -r l; do
   case $l in
+    "GET /app before delete: "*) sp_row "GET /app with the App JWT before the delete (control)" "${l##*: }" ;;
     "DELETE /app: "*) sp_row "DELETE /app with the App JWT" "${l#DELETE /app: }" ;;
-    "GET /apps/"*) sp_row "${l%%: *} (anonymous)" "${l##*: }" ;;
+    "GET /app after delete: "*) sp_row "GET /app with the App JWT after the delete" "${l##*: }" ;;
     "App "*) sp_row "manifest conversion" "$l" ;;
   esac
 done <"$log"

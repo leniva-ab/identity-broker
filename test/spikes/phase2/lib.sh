@@ -130,10 +130,8 @@ bundle() {
 # config: render config.yaml.tmpl into $STATE/config.yaml. The loader does no env expansion.
 config() {
   [ -f "$STATE/bundles/$ORG.sha256" ] || die "run lib.sh bundle first"
-  local smee=${SMEE_URL:-}
-  [ -z "$smee" ] && [ -f "$STATE/smee_url" ] && smee=$(<"$STATE/smee_url")
-  [ -n "$smee" ] || die "no smee channel: run lib.sh smee-new (or set SMEE_URL)"
-  SMEE_URL=$smee DEPS_AUTHOR_ID=$(deps_id) ORG_ID=$(uid "$ORG") USER_ID=$(uid "$USER_OWNER") \
+  [ -n "${SMEE_URL:-}" ] || die "no smee channel: run lib.sh up (or set SMEE_URL)"
+  DEPS_AUTHOR_ID=$(deps_id) ORG_ID=$(uid "$ORG") USER_ID=$(uid "$USER_OWNER") \
     POLICY_REPO_ID=$(rid identity-broker-policy) ORG_BUNDLE_SHA=$(<"$STATE/bundles/$ORG.sha256") \
     USER_BUNDLE_SHA=$(<"$STATE/bundles/$USER_OWNER.sha256") \
     perl -pe 's/\$\{(\w+)\}/defined $ENV{$1} ? $ENV{$1} : die "unset $1\n"/ge' \
@@ -151,9 +149,15 @@ smee-new() {
 
 # --- the laptop broker ------------------------------------------------------------------------
 
+# The compose file requires SMEE_URL even for commands that never start smeefwd; up sets the real
+# channel, and the placeholder below is only ever interpolated, never connected to.
 compose() {
-  "$ROOT/test/with-buildx.sh" "$COMPOSE" -f "$LIB_DIR/compose.yaml" "$@"
+  SMEE_URL=${SMEE_URL:-https://smee.io/not-used-by-this-command} \
+    "$ROOT/test/with-buildx.sh" "$COMPOSE" -p "${SPIKE_PROJECT:-ibroker-phase2}" -f "$LIB_DIR/compose.yaml" "$@"
 }
+
+# pace: the fixed gap between two checks of a polling loop (every loop also has a SECONDS deadline).
+pace() { sleep 2; }
 
 certs() {
   [ -f "$STATE/certs/ca.pem" ] && return 0
@@ -183,13 +187,14 @@ up() {
   if running; then echo "broker already running; \`down\` first only if you accept losing the onboarded Apps"; return 0; fi
   certs
   bundle
-  if [ "${1:-}" = "--no-smee" ]; then
-    [ -f "$STATE/smee_url" ] || echo "https://smee.io/offline" >"$STATE/smee_url"
-  fi
+  local smee=${SMEE_URL:-}
+  [ -z "$smee" ] && [ -f "$STATE/smee_url" ] && smee=$(<"$STATE/smee_url")
+  # With --no-smee the forwarder never starts, so the value only has to be a valid URL.
+  [ "${1:-}" = "--no-smee" ] && smee=${smee:-https://smee.io/selftest-never-connected}
+  [ -n "$smee" ] || die "no smee channel: run lib.sh smee-new (or set SMEE_URL)"
+  export SMEE_URL=$smee
   config
-  local smee
-  smee=$(<"$STATE/smee_url")
-  SMEE_URL=$smee compose up -d --build --wait --wait-timeout 300 "${services[@]}"
+  compose up -d --build --wait --wait-timeout 300 "${services[@]}"
   wait_healthz
 }
 
@@ -238,7 +243,7 @@ onboard() {
   cl=$(jq -c -n --argjson o "$oid" --argjson p "$pid" --arg w "$login/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main" --arg l "$login" \
     '{repository: ($l + "/identity-broker-policy"), repository_id: $p, repository_owner_id: $o, ref: "refs/heads/main", ref_protected: true,
       job_workflow_ref: $w, event_name: "workflow_dispatch", runner_environment: "github-hosted", actor: "aydabd", actor_id: 88633794}')
-  tok=$(sign <<<"$cl")
+  tok=$(printf '%s' "$cl" | sign)
   case $mode in
     start) body=$(jq -c -n --arg r "$role" '{role: $r}') ;;
     rotate) body=$(jq -c -n --arg r "$role" '{role: $r, rotate: true}'); jq_rot=true ;;
@@ -246,7 +251,9 @@ onboard() {
     *) die "onboard: mode must be start, rotate or promote" ;;
   esac
   local out status
-  out=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H @- --data-binary "$body" "$BROKER/v1/apps/onboarding" <<<"Authorization: Bearer $tok")
+  # Secrets go through a pipe: bash 3.2 writes here-strings to $TMPDIR.
+  out=$(printf 'Authorization: Bearer %s\n' "$tok" |
+    curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H @- --data-binary "$body" "$BROKER/v1/apps/onboarding")
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   [ "$status" = 200 ] || die "onboarding $mode $role: HTTP $status $out"
@@ -261,6 +268,7 @@ onboard() {
   local deadline=$((SECONDS + 600))
   until audit_has "$role" "$jq_rot"; do
     [ $SECONDS -lt $deadline ] || die "no accepted callback for $role within 10 minutes"
+    pace
   done
   echo "callback accepted for $role (rotate=$jq_rot), App ID $(app_id_of "$role" "$jq_rot")"
 }
@@ -301,8 +309,8 @@ claims() {
 sign() {
   local f=${1:--} now
   now=$(date +%s)
-  jq -c --arg iss "$ISSUER" --arg aud "$AUDIENCE" --argjson now "$now" --arg jti "$(openssl rand -hex 16)" \
-    '{claims: ({iss: $iss, aud: $aud, jti: $jti, iat: $now, nbf: $now, exp: ($now + 300)} + .)}' "$f" |
+  cat "$f" | jq -c --arg iss "$ISSUER" --arg aud "$AUDIENCE" --argjson now "$now" --arg jti "$(openssl rand -hex 16)" \
+    '{claims: ({iss: $iss, aud: $aud, jti: $jti, iat: $now, nbf: $now, exp: ($now + 300)} + .)}' |
     curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @- "$CONTROL/control/oidc/sign" | jq -r .token
 }
 
@@ -318,14 +326,15 @@ mint() {
     req=$(jq -c -n --arg r "$role" '{role: $r}')
   fi
   local out
-  out=$(curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H @- --data-binary "$req" "$BROKER/v1/tokens" <<<"Authorization: Bearer $oidc") ||
+  out=$(printf 'Authorization: Bearer %s\n' "$oidc" |
+    curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' -H @- --data-binary "$req" "$BROKER/v1/tokens") ||
     die "broker unreachable"
   STATUS=${out##*$'\n'}
   BODY=${out%$'\n'*}
   TOKEN=""
   if [ "$STATUS" = 200 ]; then
-    TOKEN=$(jq -r .token <<<"$BODY")
-    BODY=$(jq -c 'del(.token)' <<<"$BODY")
+    TOKEN=$(printf '%s' "$BODY" | jq -r .token)
+    BODY=$(printf '%s' "$BODY" | jq -c 'del(.token)')
     jq -c '{audit_id, repositories, permissions}' <<<"$BODY"
     return 0
   fi
@@ -340,7 +349,7 @@ gh_call() {
   [ -n "$TOKEN" ] || die "gh_call: no token; mint first"
   local args=(-sS -w '\n%{http_code}' -X "$method" -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -H @-)
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' --data-binary "$data")
-  out=$(curl "${args[@]}" "https://api.github.com$path" <<<"Authorization: Bearer $TOKEN") || die "GitHub unreachable"
+  out=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl "${args[@]}" "https://api.github.com$path") || die "GitHub unreachable"
   STATUS=${out##*$'\n'}
   BODY=${out%$'\n'*}
 }
@@ -372,20 +381,22 @@ repos() {
         -f description="identity-broker Phase 2 spike repository (reset by script)" >/dev/null
     fi
     gh api -X PATCH "repos/$ORG/$repo" -F allow_auto_merge=true -F allow_squash_merge=true -F delete_branch_on_merge=true >/dev/null
-    local n b t id e
-    for n in $(gh api "repos/$ORG/$repo/pulls?state=open" --jq '.[].number'); do
+    local n b t id e list
+    list=$(gh api "repos/$ORG/$repo/pulls?state=open" --jq '.[].number')
+    for n in $list; do
       gh api -X PATCH "repos/$ORG/$repo/pulls/$n" -f state=closed >/dev/null
     done
-    for id in $(gh api "repos/$ORG/$repo/rulesets" --jq '.[].id'); do
-      gh api -X DELETE "repos/$ORG/$repo/rulesets/$id" >/dev/null
-    done
-    for e in $(gh api "repos/$ORG/$repo/environments" --jq '.environments[]?.name'); do
+    ruleset_clear "$repo"
+    list=$(gh api "repos/$ORG/$repo/environments" --jq '.environments[]?.name')
+    for e in $list; do
       gh api -X DELETE "repos/$ORG/$repo/environments/$e" >/dev/null
     done
-    for b in $(gh api "repos/$ORG/$repo/branches" --paginate --jq '.[].name' | grep -vx main || true); do
+    list=$(gh api "repos/$ORG/$repo/branches" --paginate --jq '.[].name' | { grep -vx main || true; })
+    for b in $list; do
       gh api -X DELETE "repos/$ORG/$repo/git/refs/heads/$b" >/dev/null
     done
-    for t in $(gh api "repos/$ORG/$repo/tags" --paginate --jq '.[].name'); do
+    list=$(gh api "repos/$ORG/$repo/tags" --paginate --jq '.[].name')
+    for t in $list; do
       gh api -X DELETE "repos/$ORG/$repo/git/refs/tags/$t" >/dev/null
     done
   done
@@ -401,8 +412,9 @@ repos() {
 
 # ruleset_clear <repo>: remove every ruleset of the repository.
 ruleset_clear() {
-  local id
-  for id in $(gh api "repos/$ORG/$1/rulesets" --jq '.[].id'); do
+  local id ids
+  ids=$(gh api "repos/$ORG/$1/rulesets?includes_parents=false" --jq '.[] | select(.source_type == "Repository") | .id')
+  for id in $ids; do
     gh api -X DELETE "repos/$ORG/$1/rulesets/$id" >/dev/null
   done
 }
@@ -476,12 +488,14 @@ sp_write() { # sp_write <verdict> <consequence>
 sp_end() {
   sp_write "$1" "$2"
   SP_DONE=1
-  trap - EXIT
   echo "SP-$SP_N: $1 (written to ${SP_OUT#"$ROOT"/})" >&2
 }
 
+# SP_CLEANUP is a command string a script sets for its temporary files; it runs on every exit.
+SP_CLEANUP=""
 sp_abort() {
   local rc=$?
+  [ -z "$SP_CLEANUP" ] || eval "$SP_CLEANUP"
   if [ "$SP_DONE" = 0 ] && [ -n "$SP_OUT" ]; then
     sp_write "FAIL (the script stopped with exit $rc before a verdict)" "Open. Re-run after fixing the cause."
   fi
@@ -491,6 +505,15 @@ sp_abort() {
 # --- self test (offline) ----------------------------------------------------------------------
 
 selftest() {
+  # Never touch a live session: refuse while a broker answers or its project runs.
+  if curl -fsS --max-time 2 "$BROKER/healthz" >/dev/null 2>&1 || running; then
+    die "a broker is running on $BROKER; selftest would clash with it. Stop it with lib.sh down first (its Apps are lost)."
+  fi
+  export SPIKE_PROJECT=ibroker-phase2-selftest SPIKE_CONTROL_PORT=19092
+  STATE=$ROOT/bin/spikes-selftest
+  SPIKE_STATE=$STATE
+  export SPIKE_STATE
+  CONTROL=http://127.0.0.1:$SPIKE_CONTROL_PORT
   export SPIKE_OFFLINE=1
   : "${SPIKE_ID_IDENTITY_BROKER_POLICY:=1100001}" "${SPIKE_ID_SHARED_WORKFLOWS:=1100002}" "${SPIKE_ID_REPO_TEMPLATES:=1100003}"
   : "${SPIKE_ID_ORG_CONFIG:=1100004}" "${SPIKE_ID_PLATFORM_MANIFEST:=1100005}"
@@ -505,7 +528,7 @@ selftest() {
   up --no-smee
   # The offline half of SP-free: signing, the policy check and the audit lookup work end to end.
   "$LIB_DIR/sp-free.sh"
-  grep -qE '^(PASS|PARTIAL)' <(sed -n '/## Verdict/,/## Consequence/p' "$SPIKE_RESULTS_DIR/SP-free.md" | sed -n 3p) || { cat "$SPIKE_RESULTS_DIR/SP-free.md" >&2; die "selftest: SP-free offline part failed"; }
+  grep -qE '^(PARTIAL)' <(sed -n '/## Verdict/,/## Consequence/p' "$SPIKE_RESULTS_DIR/SP-free.md" | sed -n 3p) || { cat "$SPIKE_RESULTS_DIR/SP-free.md" >&2; die "selftest: SP-free offline part failed"; }
   echo "selftest ok"
 }
 

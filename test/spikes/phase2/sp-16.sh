@@ -25,9 +25,14 @@ case $part in
     need_role deploy-gate
     gh workflow run deploy.yml --repo "$ORG/$SPIKE_A" --ref main
     sha=$(gh api "repos/$ORG/$SPIKE_A/git/ref/heads/main" --jq .object.sha)
-    until [ "$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json status --jq '.[0].status')" = waiting ]; do
-      [ "$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json status --jq '.[0].status')" != completed ] || break
+    deadline=$((SECONDS + 120))
+    while :; do
+      st=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json status --jq '.[0].status')
+      [ "$st" = waiting ] || [ "$st" = completed ] && break
+      [ $SECONDS -lt $deadline ] || die "the deploy run never reached waiting"
+      pace
     done
+    sp_row "(b) deploy run status when checked" "$st"
     runs=$(gh api "repos/$ORG/$SPIKE_A/commits/$sha/check-runs" --jq '[.check_runs[] | "\(.name):\(.status)"] | join(", ")')
     sp_row "(b) check-runs of the commit while the deploy waits" "${runs:-none}"
     sp_end PARTIAL "(b) recorded. Whether a waiting check run exists decides if deploy-gate must skip its own run (deploygate.go) or not."
@@ -37,8 +42,16 @@ case $part in
     sha=$(gh api "repos/$ORG/$SPIKE_A/git/ref/heads/main" --jq .object.sha)
     gh api -X DELETE "repos/$ORG/$SPIKE_A/git/refs/tags/v0.0.0-sp16" >/dev/null 2>&1 || true
     gh api -X POST "repos/$ORG/$SPIKE_A/git/refs" -f ref=refs/tags/v0.0.0-sp16 -f sha="$sha" >/dev/null
+    before=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
     gh workflow run deploy.yml --repo "$ORG/$SPIKE_A" --ref v0.0.0-sp16
-    until [ -n "$(gh api "repos/$ORG/$SPIKE_A/deployments?environment=gcp-dev&ref=v0.0.0-sp16" --jq '.[0].ref // empty')" ]; do :; done
+    run=$before
+    deadline=$((SECONDS + 120))
+    until [ "$run" != "$before" ]; do
+      [ $SECONDS -lt $deadline ] || die "no run appeared for the tag"
+      pace
+      run=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+    done
+    gh run watch "$run" --repo "$ORG/$SPIKE_A" --exit-status >/dev/null || true
     ref=$(gh api "repos/$ORG/$SPIKE_A/deployments?environment=gcp-dev&ref=v0.0.0-sp16" --jq '.[0].ref')
     sp_row "(c) deployment.ref of a deploy from the tag" "$ref"
     sp_end PARTIAL "(c) recorded. deployment.ref shows which ref form deploy-gate's MatchDeployment sees for tag deployments (v1 rejects them)."

@@ -74,39 +74,9 @@ func TestProbeNeverWritesPEM(t *testing.T) {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 
-	var (
-		mu      sync.Mutex
-		deleted bool
-		jwtOK   bool
-	)
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/app-manifests/the-code/conversions":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 4242, "slug": "ibroker-sp5-probe", "pem": pemText,
-				"client_secret": "x", "webhook_secret": "y"})
-		case r.Method == http.MethodDelete && r.URL.Path == "/app":
-			jwt, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			jwtOK = verifyJWT(t, jwt, &key.PublicKey, "4242")
-			if !jwtOK {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			deleted = true
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/apps/ibroker-sp5-probe":
-			if deleted {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_, _ = io.WriteString(w, `{"id":4242}`)
-		default:
-			w.WriteHeader(http.StatusTeapot)
-		}
-	}))
-	defer gh.Close()
+	fake := newFakeGitHub(t, key, pemText, true)
+	defer fake.srv.Close()
+	gh := fake.srv
 
 	cwd, home, tmp := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Chdir(cwd)
@@ -162,13 +132,11 @@ func TestProbeNeverWritesPEM(t *testing.T) {
 		t.Fatal("probe never finished")
 	}
 
-	mu.Lock()
-	ok := deleted && jwtOK
-	mu.Unlock()
-	if !ok {
-		t.Fatalf("the PEM was not used to delete the App (deleted=%v jwtOK=%v): %s", deleted, jwtOK, out.String())
+	if !fake.deletedWithValidJWT() {
+		t.Fatalf("the PEM was not used to delete the App: %s", out.String())
 	}
-	if !strings.Contains(out.String(), "DELETE /app: 204") || !strings.Contains(out.String(), "GET /apps/ibroker-sp5-probe: 404") {
+	if !strings.Contains(out.String(), "GET /app before delete: 200") || !strings.Contains(out.String(), "DELETE /app: 204") ||
+		!strings.Contains(out.String(), "GET /app after delete: 401") {
 		t.Fatalf("results missing: %s", out.String())
 	}
 	if strings.Contains(out.String(), "PRIVATE KEY") {
@@ -177,6 +145,88 @@ func TestProbeNeverWritesPEM(t *testing.T) {
 	if got := files(t, cwd, home, tmp); len(got) != 0 {
 		t.Fatalf("probe wrote files: %v", got)
 	}
+}
+
+// A DELETE that answers 204 but leaves the App alive must fail the probe: the 204 alone proves nothing.
+func TestProbeFailsWhenAppSurvivesDelete(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	fake := newFakeGitHub(t, key, pemText, false)
+	defer fake.srv.Close()
+	var out bytes.Buffer
+	p := newProbe(config{api: fake.srv.URL, web: "https://github.example", name: "ibroker-sp5-probe", probe: "delete-app", out: &out})
+	srv := httptest.NewServer(p.handler())
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/callback?code=the-code&state=" + p.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError || p.err == nil || !strings.Contains(p.err.Error(), "after the delete") {
+		t.Fatalf("status %d err %v out %s", resp.StatusCode, p.err, out.String())
+	}
+	// A second callback with the same state must not run the probe again.
+	resp, err = http.Get(srv.URL + "/callback?code=the-code&state=" + p.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("replay status %d", resp.StatusCode)
+	}
+}
+
+type fakeGitHub struct {
+	srv *httptest.Server
+	mu  sync.Mutex
+	// deleted: the App is gone; deletedOK: the DELETE came with a JWT that verifies.
+	deleted, deletedOK bool
+}
+
+func (f *fakeGitHub) deletedWithValidJWT() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deleted && f.deletedOK
+}
+
+// newFakeGitHub serves the conversion, GET /app and DELETE /app. GET /app needs a valid App JWT
+// (401 without, and 401 once the App is deleted, as GitHub answers). With honest false the DELETE
+// answers 204 and does nothing.
+func newFakeGitHub(t *testing.T, key *rsa.PrivateKey, pemText string, honest bool) *fakeGitHub {
+	t.Helper()
+	f := &fakeGitHub{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		jwt, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		valid := verifyJWT(t, jwt, &key.PublicKey, "4242")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/app-manifests/the-code/conversions":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 4242, "slug": "ibroker-sp5-probe", "pem": pemText,
+				"client_secret": "x", "webhook_secret": "y"})
+		case r.Method == http.MethodGet && r.URL.Path == "/app":
+			if !valid || f.deleted {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"id":4242}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/app":
+			if !valid || f.deleted {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			f.deletedOK = true
+			f.deleted = honest
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	return f
 }
 
 func TestStateMismatchRejected(t *testing.T) {

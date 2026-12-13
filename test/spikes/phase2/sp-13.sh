@@ -16,7 +16,14 @@ ruleset_put "$SPIKE_A" "$(jq -n --argjson id "$app_id" '{name:"sp13-required-che
 read -r pr sha < <(open_pr "$SPIKE_A" "sp13-$(date +%s)" "test: SP-13 required check")
 [ -n "${pr:-}" ] || die "could not open the PR"
 sp_row "open PR #$pr (head $sha); governance App ID" "$app_id"
-until [ "$(gh api "repos/$ORG/$SPIKE_A/commits/$sha/check-runs" --jq '[.check_runs[] | select(.name == "pr-policy")] | length')" -gt 0 ]; do :; done
+deadline=$((SECONDS + 180))
+run=""
+until [ -n "$run" ]; do
+  [ $SECONDS -lt $deadline ] || die "the sp13-check workflow did not start"
+  run=$(gh run list --repo "$ORG/$SPIKE_A" --workflow sp13-check.yml --commit "$sha" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [ -n "$run" ] || pace
+done
+gh run watch "$run" --repo "$ORG/$SPIKE_A" --exit-status >/dev/null || true
 state1=$(gh pr view "$pr" --repo "$ORG/$SPIKE_A" --json mergeStateStatus --jq .mergeStateStatus)
 sp_row "after the GITHUB_TOKEN pr-policy check" "mergeStateStatus=$state1 (BLOCKED expected)"
 req=$(jq -n --arg a "$SPIKE_A" '{repositories: [$a], permissions: {checks: "write"}}')
