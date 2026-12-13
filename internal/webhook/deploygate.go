@@ -100,8 +100,9 @@ func (rt *Router) gateVerdict(ctx context.Context, d delivery, token string) str
 	}
 	n := 0
 	for _, r := range runs {
-		// The run asking for approval has its own check run, still waiting.
-		if r.CheckSuiteID == suite {
+		// The run asking for approval has its own check run, still waiting. Only a run that is
+		// not completed is skipped: a finished job of the same suite that failed still rejects.
+		if r.CheckSuiteID == suite && r.Status != "completed" {
 			continue
 		}
 		n++

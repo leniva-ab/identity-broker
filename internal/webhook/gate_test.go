@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"slices"
@@ -119,6 +120,10 @@ func TestDeployGateRejects(t *testing.T) {
 		{"unprotected ref", func(o *gateOpts) { o.rules = nil }, "ref not protected"},
 		{"failed check", func(o *gateOpts) {
 			o.checks = []core.CheckRun{{Name: "ci", Status: "completed", Conclusion: "success"}, {Name: "lint", Status: "completed", Conclusion: "failure"}}
+		}, "checks not successful"},
+		{"failed job in the requesting suite", func(o *gateOpts) {
+			o.checks = []core.CheckRun{{Name: "ci", Status: "completed", Conclusion: "success"},
+				{Name: "build", Status: "completed", Conclusion: "failure", CheckSuiteID: gateSuite}}
 		}, "checks not successful"},
 		{"check still running", func(o *gateOpts) { o.checks = []core.CheckRun{{Name: "ci", Status: "in_progress"}} }, "checks not successful"},
 		{"no check runs", func(o *gateOpts) { o.checks = nil }, "no check runs"},
@@ -331,6 +336,25 @@ func TestGuardrailAlerts(t *testing.T) {
 		_, perms := f.gh.LastMint()
 		if len(perms) != 1 || perms["organization_administration"] != "read" {
 			t.Fatalf("perms = %v", perms)
+		}
+	})
+
+	t.Run("only registered Apps may bypass", func(t *testing.T) {
+		f := newFx(t)
+		f.clearRules()
+		f.gh.SetRuleset("leniva-ab", 77, []core.BypassActor{{ActorType: "Integration", ActorID: mergeAppID}})
+		f.ruleset("created", 77, false)
+		if got := alertKinds(f.alerts()); len(got) != 0 {
+			t.Fatalf("registered App raised %v", got)
+		}
+		reg, _, _ := f.st.GetRegistration(context.Background(), ownerID, "deps-merge")
+		reg.Status = "IMPORT_FAILED"
+		if err := f.st.PutRegistration(context.Background(), reg); err != nil {
+			t.Fatal(err)
+		}
+		f.ruleset("edited", 77, false)
+		if got := alertKinds(f.alerts()); len(got) != 1 || got[0] != "unexpected_bypass_actor" {
+			t.Fatalf("unregistered App alerts = %v", got)
 		}
 	})
 

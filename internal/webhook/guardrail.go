@@ -84,7 +84,7 @@ func (rt *Router) checkBypassActors(ctx context.Context, d delivery, login strin
 			rt.alert(ctx, d, "ruleset_unreadable", nil)
 			return
 		}
-		if found {
+		if found && reg.Status == "registered" {
 			apps[reg.AppID] = true
 		}
 	}
