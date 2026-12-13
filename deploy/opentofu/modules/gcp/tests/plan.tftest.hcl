@@ -82,34 +82,56 @@ run "webhook_secrets_only_for_webhook_roles" {
 run "key_bindings_exact" {
   command = apply
 
-  assert {
-    condition     = length(google_kms_crypto_key.key) == 4
-    error_message = "expected one key per slot"
+  override_resource {
+    target = google_kms_crypto_key.key["152985083-release"]
+    values = { id = "ring/cryptoKeys/152985083-release" }
+  }
+  override_resource {
+    target = google_kms_crypto_key.key["152985083-release-next"]
+    values = { id = "ring/cryptoKeys/152985083-release-next" }
+  }
+  override_resource {
+    target = google_kms_crypto_key.key["152985083-deps-approve"]
+    values = { id = "ring/cryptoKeys/152985083-deps-approve" }
+  }
+  override_resource {
+    target = google_kms_crypto_key.key["152985083-deps-approve-next"]
+    values = { id = "ring/cryptoKeys/152985083-deps-approve-next" }
+  }
+  override_resource {
+    target = google_secret_manager_secret.webhook["152985083-deps-approve-webhook"]
+    values = { id = "secrets/152985083-deps-approve-webhook" }
+  }
+  override_resource {
+    target = google_secret_manager_secret.webhook["152985083-deps-approve-next-webhook"]
+    values = { id = "secrets/152985083-deps-approve-next-webhook" }
   }
 
-  # cardinality and names: one signer and one viewer binding for every key
   assert {
-    condition = toset(keys(google_kms_crypto_key_iam_binding.binding)) == toset(flatten([
-      for k in keys(google_kms_crypto_key.key) : ["${k}/signerVerifier", "${k}/viewer"]
-    ]))
-    error_message = "every key needs exactly a signerVerifier and a viewer binding"
+    condition     = length(google_kms_crypto_key.key) == 4 && length(toset([for k in google_kms_crypto_key.key : k.id])) == 4
+    error_message = "expected four keys with distinct ids"
+  }
+
+  # one policy per key, bound to its own key
+  assert {
+    condition     = toset(keys(google_kms_crypto_key_iam_policy.policy)) == toset(keys(google_kms_crypto_key.key)) && length(google_kms_crypto_key_iam_policy.policy) == length(google_kms_crypto_key.key)
+    error_message = "every key needs exactly one policy"
   }
 
   assert {
-    condition     = length([for b in google_kms_crypto_key_iam_binding.binding : b if b.role == "roles/cloudkms.signerVerifier"]) == length(google_kms_crypto_key.key)
-    error_message = "signer bindings must equal the number of keys"
+    condition     = alltrue([for k, p in google_kms_crypto_key_iam_policy.policy : p.crypto_key_id == google_kms_crypto_key.key[k].id])
+    error_message = "each policy must target its own key"
   }
 
+  # the exact policy: signerVerifier is exchange alone, viewer is both, nothing else
   assert {
-    condition = alltrue([for k, b in google_kms_crypto_key_iam_binding.binding :
-      b.role == "roles/cloudkms.signerVerifier" ? toset(b.members) == toset(["serviceAccount:${google_service_account.exchange.email}"]) : toset(b.members) == toset(["serviceAccount:${google_service_account.exchange.email}", "serviceAccount:${google_service_account.onboarding.email}"])
+    condition = alltrue([for k, p in google_kms_crypto_key_iam_policy.policy :
+      length(jsondecode(p.policy_data).bindings) == 2 &&
+      toset([for b in jsondecode(p.policy_data).bindings : b.role]) == toset(["roles/cloudkms.signerVerifier", "roles/cloudkms.viewer"]) &&
+      toset(one([for b in jsondecode(p.policy_data).bindings : b.members if b.role == "roles/cloudkms.signerVerifier"])) == toset(["serviceAccount:${google_service_account.exchange.email}"]) &&
+      toset(one([for b in jsondecode(p.policy_data).bindings : b.members if b.role == "roles/cloudkms.viewer"])) == toset(["serviceAccount:${google_service_account.exchange.email}", "serviceAccount:${google_service_account.onboarding.email}"])
     ])
-    error_message = "exchange alone signs; both identities view"
-  }
-
-  assert {
-    condition     = toset([for b in google_kms_crypto_key_iam_binding.binding : b.role]) == toset(["roles/cloudkms.signerVerifier", "roles/cloudkms.viewer"])
-    error_message = "no other role may be bound on a key (no importer on keys)"
+    error_message = "key policy must be exactly exchange signerVerifier plus both viewers"
   }
 
   assert {
@@ -126,8 +148,13 @@ run "key_bindings_exact" {
   }
 
   assert {
-    condition     = toset([for k, b in google_secret_manager_secret_iam_member.binding : b.secret_id]) == toset([for s in google_secret_manager_secret.webhook : s.id])
-    error_message = "secret bindings must cover every webhook secret"
+    condition     = alltrue([for k, b in google_secret_manager_secret_iam_member.binding : b.secret_id == google_secret_manager_secret.webhook[split("/", k)[0]].id])
+    error_message = "each secret binding must target its own secret"
+  }
+
+  assert {
+    condition     = length(toset([for s in google_secret_manager_secret.webhook : s.id])) == 2
+    error_message = "expected two webhook secrets with distinct ids"
   }
 }
 

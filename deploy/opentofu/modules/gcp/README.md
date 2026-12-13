@@ -9,7 +9,7 @@ bucket with a retention policy. Inputs, outputs and defaults are in `variables.t
 - No import job is declared: the broker creates its own (`RSA_OAEP_3072_SHA256_AES_256`, software protection). `CreateImportJob`
   has the key ring as its parent, so onboarding holds `roles/cloudkms.importer` on the key ring and a log-based
   alert fires on every import job or import. Per-key `roles/cloudkms.viewer` stays per key.
-- Per key, `signerVerifier` is bound authoritatively to exchange alone and `viewer` to exchange and onboarding. Exchange also holds `secretAccessor` on webhook secrets; onboarding `secretVersionAdder`. `tests/plan.tftest.hcl` pins both.
+- Each key has a complete IAM policy (`google_kms_crypto_key_iam_policy`): `signerVerifier` for exchange alone and `viewer` to exchange and onboarding. Exchange also holds `secretAccessor` on webhook secrets; onboarding `secretVersionAdder`. `tests/plan.tftest.hcl` pins both.
 - `image_digest` is required and exists only after a release. The image is pulled through an Artifact Registry remote repository for `https://ghcr.io`.
 - `config.yaml` and the bundles go to a bucket mounted read-only at `/etc/ibroker`.
 - `audit_retention_locked` is irreversible; keep it `false` in dev.

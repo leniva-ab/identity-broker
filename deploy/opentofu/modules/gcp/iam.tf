@@ -9,13 +9,13 @@ resource "google_service_account" "onboarding" {
 }
 
 locals {
-  # Authoritative per key and role: no other member can hold the role on a key.
-  key_bindings = merge([
-    for ref in local.key_refs : {
-      "${ref}/signerVerifier" = { key = ref, role = "roles/cloudkms.signerVerifier", members = [local.exchange_member] }
-      "${ref}/viewer"         = { key = ref, role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] }
-    }
-  ]...)
+  # The whole policy of each key: nothing else can be added outside OpenTofu.
+  key_policy = jsonencode({
+    bindings = [
+      { role = "roles/cloudkms.signerVerifier", members = [local.exchange_member] },
+      { role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] },
+    ]
+  })
 
   secret_bindings = merge([
     for ref in local.webhook_refs : {
@@ -25,12 +25,11 @@ locals {
   ]...)
 }
 
-resource "google_kms_crypto_key_iam_binding" "binding" {
-  for_each = local.key_bindings
+resource "google_kms_crypto_key_iam_policy" "policy" {
+  for_each = google_kms_crypto_key.key
 
-  crypto_key_id = google_kms_crypto_key.key[each.value.key].id
-  role          = each.value.role
-  members       = each.value.members
+  crypto_key_id = each.value.id
+  policy_data   = local.key_policy
 }
 
 # CreateImportJob has the key ring as its parent, so a per-key binding cannot authorize it

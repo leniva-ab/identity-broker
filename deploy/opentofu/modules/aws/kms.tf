@@ -1,11 +1,14 @@
 locals {
-  # Administration without use: no Sign, no ImportKeyMaterial, no GetParametersForImport. Without a
-  # kms:* statement for the account root, IAM policies cannot grant use of the key either.
+  # Administration without use. Without a kms:* statement for the account root, IAM policies cannot
+  # grant use of the key either.
+  # Concrete actions only: kms:Create* would include CreateGrant, which lets any principal granted it
+  # hand out Sign. No Sign, no import actions, no CreateGrant.
   key_admin_actions = [
-    "kms:Create*", "kms:Describe*", "kms:Enable*", "kms:List*", "kms:Put*", "kms:Update*",
-    "kms:Revoke*", "kms:Disable*", "kms:Delete*", "kms:TagResource", "kms:UntagResource",
-    "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion",
-    "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:GetPublicKey",
+    "kms:CreateAlias", "kms:DescribeKey", "kms:EnableKey", "kms:ListAliases", "kms:ListGrants",
+    "kms:ListKeyPolicies", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:UpdateAlias",
+    "kms:UpdateKeyDescription", "kms:RevokeGrant", "kms:DisableKey", "kms:GetKeyPolicy",
+    "kms:GetKeyRotationStatus", "kms:GetPublicKey", "kms:DeleteAlias", "kms:DeleteImportedKeyMaterial",
+    "kms:TagResource", "kms:UntagResource", "kms:ScheduleKeyDeletion", "kms:CancelKeyDeletion",
   ]
 
   key_policy = jsonencode({

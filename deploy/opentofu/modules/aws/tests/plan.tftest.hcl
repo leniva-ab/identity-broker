@@ -52,6 +52,15 @@ override_resource {
   values = { arn = "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next" }
 }
 
+override_resource {
+  target = aws_cloudwatch_log_group.function["exchange"]
+  values = { arn = "arn:aws:logs:eu-north-1:000000000000:log-group:/aws/lambda/ibroker-exchange" }
+}
+override_resource {
+  target = aws_cloudwatch_log_group.function["onboarding"]
+  values = { arn = "arn:aws:logs:eu-north-1:000000000000:log-group:/aws/lambda/ibroker-onboarding" }
+}
+
 variables {
   ibroker_version = "v0.0.0-test"
   config_yaml     = "cloud: aws\n"
@@ -158,6 +167,15 @@ run "key_policies_name_only_the_two_roles" {
     error_message = "a key policy names only the account root and the two roles"
   }
 
+  assert {
+    condition = alltrue([for k, v in aws_kms_external_key.key : length([
+      for s in jsondecode(v.policy).Statement : s
+      if s.Principal.AWS == "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root" &&
+      (anytrue([for a in s.Action : strcontains(a, "*")]) || contains(s.Action, "kms:CreateGrant"))
+    ]) == 0])
+    error_message = "the root statement must have no wildcard and no kms:CreateGrant"
+  }
+
   # negative: nobody else may sign or import, wildcards included
   assert {
     condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
@@ -244,6 +262,14 @@ run "function_logs_scoped" {
       toset(flatten([for s in jsondecode(p.policy).Statement : s.Action])) == toset(["logs:CreateLogStream", "logs:PutLogEvents"])
     ])
     error_message = "each function role writes only its own function log group"
+  }
+
+  assert {
+    condition = alltrue([
+      for k, p in aws_iam_role_policy.function_logs :
+      toset(flatten([for s in jsondecode(p.policy).Statement : s.Resource])) == toset(["${aws_cloudwatch_log_group.function[k].arn}:*"])
+    ]) && aws_cloudwatch_log_group.function["exchange"].arn != aws_cloudwatch_log_group.function["onboarding"].arn
+    error_message = "each role's log permission covers only its own function log group"
   }
 
   assert {
