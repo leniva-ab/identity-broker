@@ -23,12 +23,20 @@ case $part in
     ;;
   b)
     need_role deploy-gate
+    before=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
     gh workflow run deploy.yml --repo "$ORG/$SPIKE_A" --ref main
     sha=$(gh api "repos/$ORG/$SPIKE_A/git/ref/heads/main" --jq .object.sha)
+    run=$before
+    deadline=$((SECONDS + 120))
+    until [ "$run" != "$before" ]; do
+      [ $SECONDS -lt $deadline ] || die "no new deploy run appeared"
+      pace
+      run=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')
+    done
     deadline=$((SECONDS + 120))
     while :; do
-      st=$(gh run list --repo "$ORG/$SPIKE_A" --workflow deploy.yml --limit 1 --json status --jq '.[0].status')
-      [ "$st" = waiting ] || [ "$st" = completed ] && break
+      st=$(gh run view "$run" --repo "$ORG/$SPIKE_A" --json status --jq .status)
+      if [ "$st" = waiting ] || [ "$st" = completed ]; then break; fi
       [ $SECONDS -lt $deadline ] || die "the deploy run never reached waiting"
       pace
     done

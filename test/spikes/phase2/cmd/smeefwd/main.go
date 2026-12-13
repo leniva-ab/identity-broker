@@ -104,6 +104,9 @@ func stream(ctx context.Context, source, target string, log io.Writer) error {
 			if len(data) > 0 {
 				data = append(data, '\n')
 			}
+			if len(data)+len(v) > maxLine {
+				return errors.New("event data exceeds the size limit")
+			}
 			data = append(data, v...)
 		}
 	}

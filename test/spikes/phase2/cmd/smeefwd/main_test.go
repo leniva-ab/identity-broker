@@ -121,3 +121,30 @@ func TestOversizedLineEndsStream(t *testing.T) {
 	default:
 	}
 }
+
+func TestJoinedDataIsCapped(t *testing.T) {
+	old := maxLine
+	maxLine = 4096
+	defer func() { maxLine = old }()
+	hit := make(chan struct{}, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit <- struct{}{} }))
+	defer target.Close()
+	smee := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Each line is under the limit; together they are over it.
+		for i := 0; i < 5; i++ {
+			fmt.Fprintf(w, "data: %s\n", strings.Repeat("a", 1000))
+		}
+		fmt.Fprint(w, "\n")
+	}))
+	defer smee.Close()
+	err := stream(context.Background(), smee.URL, target.URL, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("want a size limit error, got %v", err)
+	}
+	select {
+	case <-hit:
+		t.Fatal("an oversized event was forwarded")
+	default:
+	}
+}
