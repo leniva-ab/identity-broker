@@ -15,6 +15,7 @@ import (
 	"github.com/leniva-ab/identity-broker/internal/app"
 	"github.com/leniva-ab/identity-broker/internal/config"
 	idgithub "github.com/leniva-ab/identity-broker/internal/identity/github"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	scmgithub "github.com/leniva-ab/identity-broker/internal/scm/github"
 	"github.com/leniva-ab/identity-broker/internal/server"
 )
@@ -73,6 +74,7 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
 		HTTPClient: app.HTTPClient(app.DefaultHTTPTimeout),
 	})
+	ad.Logger = oplog.New(stderr)
 	ad.SCM = scmgithub.New(cfg.GitHubAPI, app.HTTPClient(app.DefaultHTTPTimeout))
 	return app.Build(cfg, bundles, ad, version), nil
 }

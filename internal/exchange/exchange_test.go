@@ -1,6 +1,7 @@
 package exchange_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -10,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -25,6 +27,7 @@ import (
 	"github.com/leniva-ab/identity-broker/internal/custody/fake"
 	"github.com/leniva-ab/identity-broker/internal/exchange"
 	idgh "github.com/leniva-ab/identity-broker/internal/identity/github"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 	scmgh "github.com/leniva-ab/identity-broker/internal/scm/github"
 	store "github.com/leniva-ab/identity-broker/internal/store/memory"
@@ -97,6 +100,7 @@ type fx struct {
 	seq     atomic.Int64
 	insts   map[string]int64
 	keyRefs map[int64]string
+	logBuf  *bytes.Buffer
 }
 
 func newFx(t *testing.T) *fx {
@@ -204,8 +208,12 @@ func (f *fx) build() {
 		Issuer: f.iss.URL, Audience: audience, JWKSURL: f.iss.JWKSURL,
 		HTTPClient: http.DefaultClient, Now: func() time.Time { return f.now },
 	})
+	var lg *slog.Logger
+	if f.logBuf != nil {
+		lg = oplog.New(f.logBuf)
+	}
 	f.svc = exchange.New(exchange.Deps{
-		Verifier: v, Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
+		Logger: lg, Verifier: v, Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
 		Custody: f.kc, Store: f.fst, Audit: f.au, SCM: f.scm(),
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
@@ -557,6 +565,28 @@ func TestExchangeRefusesBeforeReserve(t *testing.T) {
 	ok := strings.Repeat("j", 256)
 	if _, be, _ = f.exch("release", func(c map[string]any) { c["jti"] = ok }, core.TokenRequest{}); be != nil {
 		t.Fatalf("256-byte jti: %v", be)
+	}
+}
+
+func TestExchangeLogsDenialWithoutSecrets(t *testing.T) {
+	f := newFx(t)
+	f.logBuf = &bytes.Buffer{}
+	f.build()
+	_ = f.st.PutRegistration(context.Background(), core.Registration{OwnerID: ownerID, Role: "release", AppID: 100, KeyRef: "missing", Status: "registered"})
+	res, be, raw := f.exch("release", nil, core.TokenRequest{})
+	if be == nil || be.Reason != core.ReasonKMSUnavailable || be.AuditID == "" {
+		t.Fatalf("exchange: %+v %+v", res, be)
+	}
+	line := f.logBuf.String()
+	for _, want := range []string{`"audit_id":"` + be.AuditID + `"`, `"reason":"KMS_UNAVAILABLE"`, `"role":"release"`, `"owner_id":9000001`, `"error_class"`} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("log lacks %s: %s", want, line)
+		}
+	}
+	for _, secret := range []string{raw, strings.Split(raw, ".")[1], "missing"} {
+		if strings.Contains(line, secret) {
+			t.Fatalf("log carries %q: %s", secret, line)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/custody/fake"
 	"github.com/leniva-ab/identity-broker/internal/exchange"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 	scmgh "github.com/leniva-ab/identity-broker/internal/scm/github"
 	secretsmem "github.com/leniva-ab/identity-broker/internal/secrets/memory"
@@ -70,6 +72,7 @@ type fx struct {
 	rt     *webhook.Router
 	svc    *exchange.Service
 	seq    int
+	logBuf *bytes.Buffer
 	// afterFiles runs once the PR files were listed, to move the PR under the router.
 	afterFiles          func()
 	storeErr, secretErr error
@@ -125,9 +128,14 @@ func (c ctxStore) Reserve(ctx context.Context, kind, key string, exp time.Time) 
 	return c.StateStore.Reserve(ctx, kind, key, exp)
 }
 
-func newFx(t *testing.T) *fx {
+func newFx(t *testing.T) *fx { return newFxLogged(t, false) }
+
+func newFxLogged(t *testing.T, logged bool) *fx {
 	t.Helper()
 	f := &fx{t: t, gh: fakegh.New(t), st: store.NewStore(), au: memory.NewAudit()}
+	if logged {
+		f.logBuf = &bytes.Buffer{}
+	}
 	b, err := policy.LoadDir("../policy/testdata/valid")
 	if err != nil {
 		t.Fatal(err)
@@ -168,9 +176,13 @@ func newFx(t *testing.T) *fx {
 	f.svc = exchange.New(exchange.Deps{
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Custody: kc, Store: f.st, Audit: f.au, SCM: scm,
 	})
+	var lg *slog.Logger
+	if f.logBuf != nil {
+		lg = oplog.New(f.logBuf)
+	}
 	f.rt = webhook.New(webhook.Deps{
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: ctxStore{f.st, f}, Audit: f.au,
-		Secrets: flakySecrets{secrets, f}, SCM: hookSCM{scm, f}, Minter: f.svc,
+		Secrets: flakySecrets{secrets, f}, SCM: hookSCM{scm, f}, Minter: f.svc, Logger: lg,
 	})
 	return f
 }
@@ -441,6 +453,25 @@ func TestPendingAppIsVerifiedButNotDispatched(t *testing.T) {
 	// The live App's secret does not sign for the pending App.
 	if w := f.send(opts{appID: strconv.FormatInt(nextApp, 10)}); w.Code != 401 {
 		t.Fatalf("wrong secret for pending App: %d", w.Code)
+	}
+}
+
+func TestWebhookFailuresAreLogged(t *testing.T) {
+	f := newFxLogged(t, true)
+	f.addPR(nil)
+	w := f.send(opts{sig: "sha256=" + strings.Repeat("0", 64)})
+	var body map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if line := f.logBuf.String(); w.Code != 401 || !strings.Contains(line, `"audit_id":"`+body["audit_id"]+`"`) ||
+		!strings.Contains(line, "WEBHOOK_SIGNATURE_INVALID") {
+		t.Fatalf("reject log: %s", line)
+	}
+
+	f = newFxLogged(t, true)
+	f.gate(func(o *gateOpts) { o.failPath = gateRunURL })
+	line := f.logBuf.String()
+	if !strings.Contains(line, "deployment answer failed") || !strings.Contains(line, `"error_class"`) {
+		t.Fatalf("answer failure not logged: %q", line)
 	}
 }
 

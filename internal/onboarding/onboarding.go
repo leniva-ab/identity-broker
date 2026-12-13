@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
@@ -43,6 +45,8 @@ type Deps struct {
 	Secrets  core.SecretStore
 	Now      func() time.Time
 	NewID    func() string
+	// Logger takes operational log lines; nil drops them.
+	Logger *slog.Logger
 }
 
 // Service runs the onboarding flow.
@@ -56,6 +60,7 @@ func New(d Deps) *Service {
 	if d.NewID == nil {
 		d.NewID = randomID
 	}
+	d.Logger = oplog.Or(d.Logger)
 	return &Service{d: d}
 }
 
@@ -498,16 +503,22 @@ func (s *Service) failCallback(ctx context.Context, be *core.BrokerError, st cor
 	}
 	rec := s.callbackRecord(st, appID, "deny", be.Reason, "callback_failed")
 	be.AuditID = rec.ID
-	_ = s.d.Audit.Write(ctx, rec)
+	if err := s.d.Audit.Write(ctx, rec); err != nil {
+		oplog.Failure(s.d.Logger, "callback audit write failed", rec.ID, err)
+	}
+	oplog.Deny(s.d.Logger, rec.ID, be, st.Role, st.OwnerID)
 	return be
 }
 
 func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) string {
 	id := s.d.NewID()
-	_ = s.d.Audit.Write(ctx, core.AuditRecord{
+	if err := s.d.Audit.Write(ctx, core.AuditRecord{
 		ID: id, Time: s.d.Now(), Kind: "deny", Decision: "deny", Reason: string(be.Reason),
 		Matcher: be.Matcher, Role: role, OwnerID: owner, Claims: cl,
-	})
+	}); err != nil {
+		oplog.Failure(s.d.Logger, "deny audit write failed", id, err)
+	}
+	oplog.Deny(s.d.Logger, id, be, role, owner)
 	return id
 }
 

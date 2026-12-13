@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 )
 
 var gatePerms = core.Permissions{"deployments": "write", "actions": "read", "checks": "read"}
@@ -32,6 +33,7 @@ func (rt *Router) deployGate(ctx context.Context, d delivery) {
 	}
 	token, release, err := rt.mint(ctx, d.reg.OwnerID, "deploy-gate", []int64{ev.Repository.ID}, gatePerms)
 	if err != nil {
+		oplog.Failure(rt.d.Logger, "gate token mint failed", "", err, "owner_id", d.reg.OwnerID, "delivery", d.id)
 		rt.gateRecord(ctx, d, "rejected", "token unavailable", false)
 		return
 	}
@@ -45,6 +47,10 @@ func (rt *Router) deployGate(ctx context.Context, d delivery) {
 		reason = "all checks passed"
 	}
 	err = rt.d.SCM.AnswerDeployment(ctx, token, ev.DeploymentCallbackURL, ev.Environment, state, comment)
+	if err != nil {
+		oplog.Failure(rt.d.Logger, "deployment answer failed", "", err,
+			"role", d.reg.Role, "owner_id", d.reg.OwnerID, "delivery", d.id, "state", state)
+	}
 	rt.gateRecord(ctx, d, outcome, reason, err == nil)
 }
 
@@ -149,7 +155,7 @@ func (rt *Router) gateRecord(ctx context.Context, d delivery, outcome, reason st
 	if b := rt.d.Bundles[d.reg.OwnerID]; b != nil {
 		rec.BundleSHA = "sha256:" + b.SHA256
 	}
-	_ = rt.d.Audit.Write(ctx, rec)
+	rt.write(ctx, rec)
 }
 
 func isHexSHA(s string) bool {

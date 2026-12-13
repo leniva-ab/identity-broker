@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
@@ -36,6 +38,8 @@ type Deps struct {
 	SCM      core.SCM
 	Now      func() time.Time
 	NewID    func() string
+	// Logger takes operational log lines; nil drops them.
+	Logger *slog.Logger
 }
 
 // cacheKey includes the App ID: after a rotation the new App has its own installation.
@@ -68,6 +72,7 @@ func New(d Deps) *Service {
 	if d.NewID == nil {
 		d.NewID = randomID
 	}
+	d.Logger = oplog.Or(d.Logger)
 	return &Service{d: d, cache: map[cacheKey]cacheEntry{}}
 }
 
@@ -200,10 +205,11 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	}
 	if err := s.d.Audit.Write(ctx, rec); err != nil {
 		// The caller may already be gone; the token must still die.
-		_ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), tok.Value)
+		s.revoke(ctx, rec.ID, tok.Value)
 		// The attempted ID is the reference operators search for, though the write failed.
 		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 		ae.AuditID = rec.ID
+		oplog.Deny(s.d.Logger, rec.ID, ae, req.Role, claims.RepositoryOwnerID)
 		return core.TokenResult{}, ae
 	}
 	return core.TokenResult{
@@ -214,11 +220,22 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 
 func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) string {
 	id := s.d.NewID()
-	_ = s.d.Audit.Write(ctx, core.AuditRecord{
+	if err := s.d.Audit.Write(ctx, core.AuditRecord{
 		ID: id, Time: s.d.Now(), Kind: "deny", Decision: "deny", Reason: string(be.Reason),
 		Matcher: be.Matcher, Role: role, OwnerID: owner, Claims: cl,
-	})
+	}); err != nil {
+		oplog.Failure(s.d.Logger, "deny audit write failed", id, err)
+	}
+	oplog.Deny(s.d.Logger, id, be, role, owner)
 	return id
+}
+
+// revoke kills a token the broker will not hand out and logs a failure; the token dies on its
+// own expiry otherwise.
+func (s *Service) revoke(ctx context.Context, auditID, token string) {
+	if err := s.d.SCM.RevokeToken(context.WithoutCancel(ctx), token); err != nil {
+		oplog.Failure(s.d.Logger, "token revoke failed", auditID, err)
+	}
 }
 
 // unavailable passes an adapter's own BrokerError through and fails every other error closed.
@@ -433,7 +450,7 @@ func (s *Service) repoEmpty(ctx context.Context, installationID int64, r core.Re
 	if err != nil {
 		return false, unavailable(err, core.ReasonSCMUnavailable)
 	}
-	defer func() { _ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), probe.Value) }()
+	defer s.revoke(ctx, "", probe.Value)
 	empty, err := s.d.SCM.RepoEmpty(ctx, probe.Value, r.FullName)
 	if err != nil {
 		return false, unavailable(err, core.ReasonSCMUnavailable)
@@ -571,7 +588,8 @@ func (s *Service) MintInternal(ctx context.Context, ownerID int64, role string, 
 		TokenSHA256: hex.EncodeToString(sum[:]), Detail: map[string]any{"source": "webhook"},
 	}
 	if err := s.d.Audit.Write(ctx, rec); err != nil {
-		_ = s.d.SCM.RevokeToken(context.WithoutCancel(ctx), tok.Value)
+		s.revoke(ctx, rec.ID, tok.Value)
+		oplog.Failure(s.d.Logger, "internal mint audit write failed", rec.ID, err, "role", role, "owner_id", ownerID)
 		return core.Token{}, core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 	}
 	return tok, nil

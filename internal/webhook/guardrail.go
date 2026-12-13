@@ -68,7 +68,7 @@ func (rt *Router) alert(ctx context.Context, d delivery, kind string, extra map[
 		detail["ruleset"] = d.ev.RepositoryRuleset.ID
 	}
 	maps.Copy(detail, extra)
-	_ = rt.d.Audit.Write(ctx, core.AuditRecord{
+	rt.write(ctx, core.AuditRecord{
 		ID: rt.d.NewID(), Time: rt.d.Now(), Kind: "alert", Decision: "none", Role: d.reg.Role,
 		OwnerID: d.reg.OwnerID, Detail: detail,
 	})

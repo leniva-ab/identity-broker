@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
@@ -202,6 +203,8 @@ func (rt *Router) mint(ctx context.Context, owner int64, role string, repoIDs []
 	return tok.Value, func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_ = rt.d.SCM.RevokeToken(rctx, tok.Value)
+		if err := rt.d.SCM.RevokeToken(rctx, tok.Value); err != nil {
+			oplog.Failure(rt.d.Logger, "token revoke failed", "", err, "role", role, "owner_id", owner)
+		}
 	}, nil
 }

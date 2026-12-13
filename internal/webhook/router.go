@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/oplog"
 	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
@@ -53,6 +55,8 @@ type Deps struct {
 	Minter  Minter
 	Now     func() time.Time
 	NewID   func() string
+	// Logger takes operational log lines; nil drops them.
+	Logger *slog.Logger
 }
 
 // Router verifies webhooks and dispatches them by the role of the App that received them.
@@ -66,6 +70,7 @@ func New(d Deps) *Router {
 	if d.NewID == nil {
 		d.NewID = randomID
 	}
+	d.Logger = oplog.Or(d.Logger)
 	return &Router{d: d}
 }
 
@@ -221,10 +226,11 @@ func (rt *Router) verify(r *http.Request, body []byte) (reg core.Registration, s
 // reject answers with the error envelope of SPEC §11.1. The stage stays in the audit record.
 func (rt *Router) reject(w http.ResponseWriter, ctx context.Context, status int, reason core.Reason, stage string) {
 	id := rt.d.NewID()
-	_ = rt.d.Audit.Write(context.WithoutCancel(ctx), core.AuditRecord{
+	rt.write(context.WithoutCancel(ctx), core.AuditRecord{
 		ID: id, Time: rt.d.Now(), Kind: "webhook", Decision: "deny", Reason: string(reason),
 		Detail: map[string]any{"outcome": "rejected", "check": stage},
 	})
+	oplog.Deny(rt.d.Logger, id, core.Deny(status, reason), "", 0)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -258,5 +264,16 @@ func (rt *Router) record(ctx context.Context, d delivery, outcome, check string,
 	if b := rt.d.Bundles[d.reg.OwnerID]; b != nil {
 		rec.BundleSHA = "sha256:" + b.SHA256
 	}
-	_ = rt.d.Audit.Write(ctx, rec)
+	if cause != nil {
+		oplog.Failure(rt.d.Logger, "delivery work failed", rec.ID, cause,
+			"check", check, "role", d.reg.Role, "owner_id", d.reg.OwnerID, "delivery", d.id)
+	}
+	rt.write(ctx, rec)
+}
+
+// write stores an audit record; a failed write is logged because nothing else can report it.
+func (rt *Router) write(ctx context.Context, rec core.AuditRecord) {
+	if err := rt.d.Audit.Write(ctx, rec); err != nil {
+		oplog.Failure(rt.d.Logger, "audit write failed", rec.ID, err, "kind", rec.Kind)
+	}
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -293,5 +294,39 @@ func TestBuildHandlerCombinedModeServesBothRouteSets(t *testing.T) {
 		if w.Code != want {
 			t.Errorf("%s: %d want %d", path, w.Code, want)
 		}
+	}
+}
+
+func TestServeLogsDenialsAsJSONWithAuditID(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
+	bp, sha := buildBundle(t)
+	var errs bytes.Buffer
+	h, err := buildHandler(context.Background(), writeConfig(t, "local", bp, sha), &errs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secretToken = "not.a.jwt-but-secret-looking"
+	r := httptest.NewRequest("POST", "/v1/tokens", strings.NewReader(`{"role":"release"}`))
+	r.Header.Set("Authorization", "Bearer "+secretToken)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatalf("status %d", w.Code)
+	}
+	var auditID string
+	for _, line := range strings.Split(strings.TrimSpace(errs.String()), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "request denied" {
+			auditID, _ = m["audit_id"].(string)
+			if m["reason"] != "OIDC_INVALID" {
+				t.Fatalf("log line %s", line)
+			}
+		}
+	}
+	if auditID == "" || !strings.Contains(w.Body.String(), auditID) {
+		t.Fatalf("no denial log line with the response's audit_id:\n%s\n%s", errs.String(), w.Body.String())
+	}
+	if strings.Contains(errs.String(), secretToken) {
+		t.Fatalf("token in the log: %s", errs.String())
 	}
 }

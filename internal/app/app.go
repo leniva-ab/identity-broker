@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 
@@ -30,6 +31,8 @@ type Adapters struct {
 	Secrets  core.SecretStore
 	// Slots is optional.
 	Slots SlotCreator
+	// Logger takes the operational log of every service; nil drops it.
+	Logger *slog.Logger
 }
 
 // Bundles are the pinned policy bundles by owner, with their hash pins for /healthz.
@@ -78,18 +81,18 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 		}
 		hs.Onboarding = onboarding.New(onboarding.Deps{
 			Verifier: ad.Verifier, Bundles: b.ByOwner, Config: cfg, Custody: ad.Custody, Store: ad.Store,
-			Audit: ad.Audit, SCM: ad.SCM, Secrets: ad.Secrets,
+			Audit: ad.Audit, SCM: ad.SCM, Secrets: ad.Secrets, Logger: ad.Logger,
 		})
 	}
 	if cfg.Mode == "exchange" || cfg.Mode == "combined" {
 		svc := exchange.New(exchange.Deps{
 			Verifier: ad.Verifier, Bundles: b.ByOwner, Config: cfg, Custody: ad.Custody, Store: ad.Store,
-			Audit: ad.Audit, SCM: ad.SCM,
+			Audit: ad.Audit, SCM: ad.SCM, Logger: ad.Logger,
 		})
 		hs.Exchange = svc
 		hs.Webhooks = webhook.New(webhook.Deps{
 			Bundles: b.ByOwner, Config: cfg, Store: ad.Store, Audit: ad.Audit, Secrets: ad.Secrets,
-			SCM: ad.SCM, Minter: svc,
+			SCM: ad.SCM, Minter: svc, Logger: ad.Logger,
 		})
 	}
 	return server.New(cfg.Mode, hs)
