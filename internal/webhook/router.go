@@ -92,7 +92,13 @@ type event struct {
 	Repository struct {
 		ID       int64  `json:"id"`
 		FullName string `json:"full_name"`
+		Owner    struct {
+			ID int64 `json:"id"`
+		} `json:"owner"`
 	} `json:"repository"`
+	Organization struct {
+		ID int64 `json:"id"`
+	} `json:"organization"`
 	Environment           string `json:"environment"`
 	DeploymentCallbackURL string `json:"deployment_callback_url"`
 	Deployment            struct {
@@ -171,7 +177,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.record(ctx, d, "ignored", "payload", nil)
 		return
 	}
-	if d.ev.Installation.Account.ID != reg.OwnerID {
+	if d.ev.ownerID() != reg.OwnerID {
 		rt.record(ctx, d, "ignored", "owner", nil)
 		return
 	}
@@ -275,5 +281,18 @@ func (rt *Router) record(ctx context.Context, d delivery, outcome, check string,
 func (rt *Router) write(ctx context.Context, rec core.AuditRecord) {
 	if err := rt.d.Audit.Write(ctx, rec); err != nil {
 		oplog.Failure(rt.d.Logger, "audit write failed", rec.ID, err, "kind", rec.Kind)
+	}
+}
+
+// ownerID is the account the event belongs to. Only installation events carry
+// installation.account; the others send installation as {id, node_id} only.
+func (e event) ownerID() int64 {
+	switch {
+	case e.Installation.Account.ID != 0:
+		return e.Installation.Account.ID
+	case e.Repository.Owner.ID != 0:
+		return e.Repository.Owner.ID
+	default:
+		return e.Organization.ID
 	}
 }

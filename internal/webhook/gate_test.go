@@ -86,8 +86,8 @@ func (f *fx) gate(mut func(*gateOpts)) *httptest.ResponseRecorder {
 		"environment":             o.payloadEnv,
 		"deployment_callback_url": f.gh.URL + cb,
 		"deployment":              map[string]any{"id": gateDepID, "ref": "forged", "sha": strings.Repeat("9", 40), "environment": "forged"},
-		"installation":            map[string]any{"id": 9103, "account": map[string]any{"id": ownerID}},
-		"repository":              map[string]any{"id": repoID, "full_name": repoName},
+		"installation":            map[string]any{"id": 9103},
+		"repository":              map[string]any{"id": repoID, "full_name": repoName, "owner": map[string]any{"id": ownerID}},
 	})
 	return f.sendBody(opts{appID: gateAppID, event: "deployment_protection_rule"}, body)
 }

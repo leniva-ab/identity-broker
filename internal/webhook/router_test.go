@@ -226,8 +226,8 @@ func (f *fx) payload(o opts) []byte {
 	}
 	b, _ := json.Marshal(map[string]any{
 		"action":       o.action,
-		"installation": map[string]any{"id": 9100, "account": map[string]any{"id": o.owner}},
-		"repository":   map[string]any{"id": o.repo, "full_name": repoName},
+		"installation": map[string]any{"id": 9100},
+		"repository":   map[string]any{"id": o.repo, "full_name": repoName, "owner": map[string]any{"id": o.owner}},
 		"pull_request": map[string]any{"number": 7, "draft": o.draft, "head": map[string]any{"sha": o.sha}},
 	})
 	return b
