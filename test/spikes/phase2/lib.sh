@@ -210,17 +210,17 @@ audit() {
     if [ -n "${1:-}" ]; then jq -c --arg id "$1" 'select(.ID == $id)'; else cat; fi
 }
 
-# audit_has <role> <rotate: true|false>: the broker audited an accepted onboarding callback for the role.
+# audit_has <role> <rotate: true|false> [owner id]: the broker audited an accepted onboarding callback for the role (and owner).
 audit_has() {
-  audit | jq -e -s --arg r "$1" --argjson rot "$2" \
-    'any(.[]; .Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot))' \
+  audit | jq -e -s --arg r "$1" --argjson rot "$2" --argjson o "${3:-0}" \
+    'any(.[]; .Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))' \
     >/dev/null
 }
 
-# app_id_of <role> <rotate>: App ID of the latest accepted callback.
+# app_id_of <role> <rotate> [owner id]: App ID of the latest accepted callback (for the owner).
 app_id_of() {
-  audit | jq -s -r --arg r "$1" --argjson rot "$2" \
-    '[.[] | select(.Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot))] | last | .Detail.app_id // empty'
+  audit | jq -s -r --arg r "$1" --argjson rot "$2" --argjson o "${3:-0}" \
+    '[.[] | select(.Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))] | last | .Detail.app_id // empty'
 }
 
 # need_role <role>...: spikes that need an App fail with the onboarding step instead of minting
@@ -266,11 +266,11 @@ onboard() {
   echo "2. Install it (all spike repositories): https://github.com/apps/$slug/installations/new/permissions?target_id=$oid"
   muximate cmux-browser-open "$url" || echo "(browser open failed; open the URL above yourself)"
   local deadline=$((SECONDS + 600))
-  until audit_has "$role" "$jq_rot"; do
+  until audit_has "$role" "$jq_rot" "$oid"; do
     [ $SECONDS -lt $deadline ] || die "no accepted callback for $role within 10 minutes"
     pace
   done
-  echo "callback accepted for $role (rotate=$jq_rot), App ID $(app_id_of "$role" "$jq_rot")"
+  echo "callback accepted for $role (rotate=$jq_rot), App ID $(app_id_of "$role" "$jq_rot" "$oid")"
 }
 
 # --- fake OIDC claims, sign, mint, revoke -----------------------------------------------------

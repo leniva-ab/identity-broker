@@ -7,7 +7,7 @@ Gives CI jobs short-lived, narrowly scoped GitHub App tokens in exchange for the
 - All seven repositories from [SPEC §12](docs/SPEC.md) filled and green.
 - `org-config` applied, with rulesets created but disabled.
 
-The spike kit for SP-4..SP-17 ([test/spikes/phase2/RUNBOOK.md](test/spikes/phase2/RUNBOOK.md)) is ready, but no spike has run yet: they need the owner to create test GitHub Apps. Nothing is deployed to a cloud.
+Spikes SP-4..SP-17 ran against real GitHub on 2026-12-14 ([test/spikes/phase2/RUNBOOK.md](test/spikes/phase2/RUNBOOK.md)); results are in `test/spikes/SP-*.md`. SP-5 and SP-14 failed and change the spec. Nothing is deployed to a cloud.
 
 ## Read in order
 

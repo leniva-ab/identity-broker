@@ -1,8 +1,6 @@
 # SP-6: A revoked installation token stops working
 
-Date: not run yet.
-
-Kind: (with owner, separate cmux terminal; App reader)
+Date: 2026-12-13.
 
 ## Setup
 
@@ -12,12 +10,15 @@ Laptop broker (RUNBOOK), role reader on leniva-ab/ibroker-spike-a. The deadline 
 
 | Call | Result |
 |---|---|
-| (not run) | |
+| mint reader | 200 |
+| GET /installation/repositories | 200 |
+| DELETE /installation/token | 204 |
+| poll GET /installation/repositories until 401 (30 s deadline) | 401 after 272 ms |
 
 ## Verdict
 
-NOT RUN
+PASS
 
 ## Consequence for the spec
 
-Open until `test/spikes/phase2/sp-6.sh` has run; the script overwrites this file.
+Revoke is effective in 272 ms; the broker's revoke-on-audit-failure path (§9) holds.

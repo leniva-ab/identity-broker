@@ -1,23 +1,24 @@
 # SP-9: Manifest conversion accepted by the broker; metadata: read in the conversion
 
-Date: not run yet.
-
-Kind: (with owner, separate cmux terminal; any App)
+Date: 2026-12-13.
 
 ## Setup
 
-Role <role> onboarded through the laptop broker with an owner click (lib.sh onboard <role>).
+Role reader onboarded through the laptop broker with an owner click (lib.sh onboard reader).
 
 ## Calls and results
 
 | Call | Result |
 |---|---|
-| (not run) | |
+| audit: callback record | {"decision":"allow","reason":"","app_id":6202273,"owner_id":152985083} |
+| audit: ONBOARDING_MISMATCH records | 0 |
+| owner.id | 152985083 (expected 152985083) |
+| metadata: read in the conversion | present (the manifest asks for it and the comparison passed) |
 
 ## Verdict
 
-NOT RUN
+PASS
 
 ## Consequence for the spec
 
-Open until `test/spikes/phase2/sp-9.sh` has run; the script overwrites this file.
+GitHub's conversion matches the manifest, including metadata: read; no manifest or comparison change needed (ledger T13 note).

@@ -7,7 +7,7 @@ What the spikes prove: real mint, scope and revoke on real GitHub, the onboardin
 rulesets and deployments. What they do not prove: real GitHub OIDC, except SP-8, which reads real
 claims from a workflow.
 
-Nothing here has been run against real GitHub yet. The kit was built and tested offline
+The kit ran against real GitHub on 2026-12-14; results are in `test/spikes/SP-*.md`. It is also tested offline
 (`lib.sh selftest`, `go test ./test/spikes/phase2/...`, `shellcheck`).
 
 ## Marking

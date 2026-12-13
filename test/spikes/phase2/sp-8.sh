@@ -30,7 +30,7 @@ for branch in main sp8-unprotected; do
     run=$(latest "$branch")
   done
   gh run watch "$run" --repo "$ORG/$SPIKE_A" --exit-status >/dev/null || true
-  line=$(gh run view "$run" --repo "$ORG/$SPIKE_A" --log | grep -o 'CLAIM .*' | head -1 || true)
+  line=$(gh run view "$run" --repo "$ORG/$SPIKE_A" --log | grep -o 'CLAIM ref=refs/.*' | head -1 || true)
   sp_row "run $run on $branch" "${line:-no CLAIM line}"
   case $branch in main) line_main=$line ;; *) line_unprotected=$line ;; esac
 done

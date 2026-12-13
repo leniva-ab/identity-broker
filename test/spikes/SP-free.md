@@ -1,8 +1,6 @@
 # SP-free: GitHub Free gaps on the private repositories, and the fail-closed ref rule
 
-Date: not run yet.
-
-Kind: (AUTOMATED)
+Date: 2026-12-13.
 
 ## Setup
 
@@ -12,12 +10,21 @@ Part 1: read-only gh calls on the four private repositories. Part 2: fake-OIDC m
 
 | Call | Result |
 |---|---|
-| (not run) | |
+| gh api repos/leniva-ab/identity-broker-policy/rulesets | HTTP/2.0 403 Forbidden |
+| gh api repos/leniva-ab/identity-broker-policy/environments | HTTP/2.0 200 OK |
+| gh api repos/leniva-ab/org-config/rulesets | HTTP/2.0 403 Forbidden |
+| gh api repos/leniva-ab/org-config/environments | HTTP/2.0 200 OK |
+| gh api repos/leniva-ab/identity-broker-deploy/rulesets | HTTP/2.0 403 Forbidden |
+| gh api repos/leniva-ab/identity-broker-deploy/environments | HTTP/2.0 200 OK |
+| gh api repos/leniva-ab/platform-manifest/rulesets | HTTP/2.0 403 Forbidden |
+| gh api repos/leniva-ab/platform-manifest/environments | HTTP/2.0 200 OK |
+| mint pr-author, ref_protected: false | 403 NO_MATCHING_RULE, matcher protected_ref |
+| mint pr-author, ref_protected: true | 403 NO_MATCHING_RULE, matcher registration |
 
 ## Verdict
 
-NOT RUN
+PASS
 
 ## Consequence for the spec
 
-Open until `test/spikes/phase2/sp-free.sh` has run; the script overwrites this file.
+An unprotected ref is denied at the protected_ref matcher while the same claims on a protected ref pass the policy: write roles fail closed without protection (R1, §9.1).
