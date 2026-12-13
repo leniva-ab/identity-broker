@@ -8,7 +8,7 @@
     "dedupe": "Delivery not seen",
     "rule": "Repo in deps rule",
     "head": "Head SHA unchanged",
-    "author": "Author is Dependabot App",
+    "author": "Author is a deps bot user ID",
     "commits": "Commits GitHub-verified",
     "change": "Patch/minor, manifests only"
   },
@@ -235,7 +235,7 @@
       "to": "broker",
       "gate": "author",
       "result": "pass",
-      "why": "The PR comes from the Dependabot App, by user ID, and not from one of the owner's own Apps.",
+      "why": "The PR comes from a Bot whose user ID is in deps_author_user_ids, and not from one of the owner's own role Apps.",
       "guard": {
         "threat": "A writer or an own App opens a dependency-shaped PR",
         "control": "Bot type and user ID allowlist; role Apps are never an approved author",
@@ -265,7 +265,7 @@
       "to": "broker",
       "gate": "commits",
       "result": "pass",
-      "why": "Every commit is authored by the Dependabot App, carries a valid GitHub verification, and is committed by the App or by GitHub's web-flow.",
+      "why": "Every commit is authored by the bot user, carries a valid GitHub verification, and is committed by the bot or by GitHub's web-flow.",
       "guard": {
         "threat": "A writer pushes to the Dependabot branch with the bot's e-mail",
         "control": "Author, committer and signature verified on every commit",

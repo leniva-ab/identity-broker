@@ -312,7 +312,7 @@
       "to": "broker",
       "gate": "checks",
       "result": "pass",
-      "why": "Every other check run completed with success, neutral or skipped. The requesting run's own check suite is ignored. No check runs at all is a rejection.",
+      "why": "Every other check run completed with success, neutral or skipped. A check run of the requesting run's own suite that is not yet completed is ignored; a completed one that did not succeed rejects. No check runs at all is a rejection.",
       "guard": {
         "threat": "Deploy of a failing build",
         "control": "Gate requires green checks; unknown means reject",

@@ -8,7 +8,7 @@
     "dedupe": "Delivery not seen",
     "rule": "Repo in deps rule",
     "head": "Head SHA unchanged",
-    "author": "Author is Dependabot App",
+    "author": "Author is a deps bot user ID",
     "commits": "Commits GitHub-verified",
     "change": "Patch/minor, manifests only",
     "bypass": "Ruleset bypass actors expected"
@@ -332,7 +332,7 @@
       "to": "broker",
       "gate": "author",
       "result": "pass",
-      "why": "Dependabot App."
+      "why": "The author is a Bot whose user ID is in deps_author_user_ids."
     },
     {
       "from": "broker",
@@ -347,7 +347,7 @@
       "to": "broker",
       "kind": "data",
       "label": "commit by a person",
-      "why": "The latest commit is not from the Dependabot App, or has no valid verification."
+      "why": "The latest commit is not from the bot user, or has no valid verification."
     },
     {
       "from": "broker",
@@ -555,7 +555,7 @@
       "to": "broker",
       "gate": "author",
       "result": "pass",
-      "why": "Dependabot App."
+      "why": "The author is a Bot whose user ID is in deps_author_user_ids."
     },
     {
       "from": "broker",
@@ -570,7 +570,7 @@
       "to": "broker",
       "gate": "commits",
       "result": "pass",
-      "why": "All commits are the Dependabot App's, verified."
+      "why": "All commits are the bot user's, verified."
     },
     {
       "from": "broker",

@@ -67,10 +67,10 @@
       "to": "broker",
       "gate": "anchor",
       "result": "pass",
-      "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow, environment. Policy rules are not needed.",
+      "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow ref, and the environment or, without one, an actor_id equal to the owner ID. Policy rules are not needed.",
       "guard": {
         "threat": "Any workflow or repository starts an onboarding",
-        "control": "Anchor on IDs, workflow and environment in deployment config",
+        "control": "Anchor on IDs, workflow and environment or actor_id in deployment config",
         "tests": [
           "A-03",
           "A-20"
@@ -348,7 +348,7 @@
       "to": "store",
       "kind": "data",
       "label": "App registration",
-      "why": "Owner ID, role, App ID, client ID, key reference. No secrets.",
+      "why": "Owner ID, role, App ID, client ID, key reference. No secrets. A rotation is stored as <role>@next with status pending: the live registration is untouched until promote.",
       "trace": "store.put_registration"
     },
     {

@@ -25,6 +25,23 @@ func TestLintCleanRepoFlows(t *testing.T) {
 	}
 }
 
+func TestRepoFlowsHaveText(t *testing.T) {
+	fl, _, err := Load("../../docs/flows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fl {
+		for i, st := range f.Steps {
+			if st.Why == "" && st.Repeat == 0 {
+				t.Errorf("%s step %d (%s -> %s) has no why", f.ID, i, st.From, st.To)
+			}
+			if st.Gate != "" && st.Result == "fail" && (st.Guard == nil || st.Guard.Threat == "" || st.Guard.Control == "") {
+				t.Errorf("%s step %d: failing gate %q needs a guard with threat and control", f.ID, i, st.Gate)
+			}
+		}
+	}
+}
+
 func TestLintFixtureIsClean(t *testing.T) {
 	if errs := Lint("testdata/ok", specPath); len(errs) > 0 {
 		t.Fatalf("fixture should be clean: %v", errs)
