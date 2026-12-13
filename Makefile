@@ -14,7 +14,7 @@ RELEASE_TARGETS := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64
 
 release-build:
 	mkdir -p "$(DIST)"
-	find "$(DIST)" -maxdepth 1 -type f -delete
+	find "$(DIST)" -maxdepth 1 -type f \( -name 'ibroker_*' -o -name SHA256SUMS \) -delete
 	@for t in $(RELEASE_TARGETS); do \
 	  CGO_ENABLED=0 GOOS=$${t%_*} GOARCH=$${t#*_} go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" \
 	    -o "$(DIST)/ibroker_$(VERSION)_$$t" ./cmd/ibroker || exit 1; \
@@ -46,7 +46,7 @@ e2e-inprocess:
 E2E_VARIANTS ?= aws gcp
 
 e2e:
-	COMPOSE="$(COMPOSE)" test/e2e/compose/run.sh $(E2E_VARIANTS)
+	COMPOSE="$(COMPOSE)" test/with-buildx.sh test/e2e/compose/run.sh $(E2E_VARIANTS)
 
 flows:
 	go run ./cmd/ibroker flows lint docs/flows
@@ -67,7 +67,7 @@ AWS_EMULATOR_PORT ?= 9297
 # credentials, no shared AWS config and the emulator's CA; it always tears the emulator down.
 # The SDK clients also get an explicit emulator endpoint, so nothing here can reach real AWS.
 test-emulators-aws:
-	@status=0; { $(COMPOSE) --profile aws up -d --build --wait --wait-timeout 300 aws && mkdir -p bin && \
+	@status=0; { test/with-buildx.sh $(COMPOSE) --profile aws up -d --build --wait --wait-timeout 300 aws && mkdir -p bin && \
 	$(COMPOSE) cp aws:/home/emulator/.aws/emulator/$(AWS_EMULATOR_PORT)/ca.pem bin/aws-emulator-ca.pem && \
 	env -u AWS_PROFILE -u AWS_SESSION_TOKEN $$(env | cut -d= -f1 | grep '^AWS_ENDPOINT_URL' | sed 's/^/-u /') AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
 	  AWS_ACCESS_KEY_ID="$$(openssl rand -hex 10)" AWS_SECRET_ACCESS_KEY="$$(openssl rand -hex 20)" \

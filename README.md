@@ -13,7 +13,7 @@ Gives CI jobs short-lived, narrowly scoped GitHub App tokens in exchange for the
 
 ## Build, test and run locally
 
-Tools are pinned in `mise.toml` (Go, OpenTofu, Node, docker-cli, docker-compose). Run everything through mise:
+Tools are pinned in `mise.toml` (Go, OpenTofu, Node, docker-cli, docker-compose, docker buildx). Run everything through mise:
 
 ```sh
 mise install
@@ -36,6 +36,12 @@ export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock
 # if image pulls fail on a missing credential helper, use an empty Docker config:
 export DOCKER_CONFIG="$(mktemp -d)"
 ```
+
+The Dockerfile cross-compiles with `--platform=$BUILDPLATFORM`, which needs BuildKit, and the classic
+builder cannot parse it. `docker buildx` is pinned in `mise.toml`. The targets that build images
+(`e2e`, `test-emulators-aws`) run through `test/with-buildx.sh`, which links the mise-installed plugin into
+`$DOCKER_CONFIG/cli-plugins` (a temporary Docker config when unset) and sets `DOCKER_BUILDKIT=1`. Your
+`~/.docker` is never changed.
 
 ```sh
 mise x -- make test-emulators-gcp  # Firestore emulator + GCP fakes, contract tests
