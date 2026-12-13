@@ -378,7 +378,7 @@ The product, repository and Go module are `identity-broker`. The binary and CLI 
 | GCP CLI | gcloud, owner's personal profile with isolated `CLOUDSDK_CONFIG` | 594.0.0 |
 | GCP | Cloud Run (max instances capped), Cloud KMS imported `RSA_SIGN_PKCS1_2048_SHA256`, Firestore Native, Secret Manager (webhook secrets only), Cloud Logging sink to a bucket with retention lock | — |
 | AWS | Lambda `provided.al2023` arm64 behind API Gateway HTTP API with throttling, AWS KMS `RSA_2048` `SIGN_VERIFY` origin `EXTERNAL`, DynamoDB on-demand, Secrets Manager (webhook secrets only), CloudWatch Logs export to S3 with Object Lock | — |
-| AWS emulator | `aws/aws-emulator`, telemetry off; Floci as fallback. No published container image: built from the pinned RPM | v1.0.1213 |
+| AWS emulator | `aws/aws-emulator`, telemetry off; Floci as fallback. No published container image or versioned download: built from the SHA-256-pinned `LTS/latest` RPM, re-pinned with `make aws-emulator-pin` | pinned 1.0.1218 (2026-12-13) |
 | GCP emulators | Firestore emulator; fake signer for KMS (floci-gcp optional) | — |
 
 Pin exact versions and checksums at implementation time.
