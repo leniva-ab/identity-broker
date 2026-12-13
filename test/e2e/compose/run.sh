@@ -39,6 +39,8 @@ run_variant() {
   dc up -d --wait --wait-timeout 300 "${infra[@]}" || return 1
   if [ "$variant" = aws ]; then
     dc cp aws:/home/emulator/.aws/emulator/9297/ca.pem "$out/aws/aws-ca.pem" || return 1
+    # docker cp keeps the emulator's 0600 mode; the brokers run as distroless nonroot.
+    chmod 0644 "$out/aws/aws-ca.pem" || return 1
   fi
   dc up -d exchange onboarding || return 1
 
