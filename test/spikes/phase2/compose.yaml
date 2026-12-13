@@ -1,0 +1,66 @@
+# Laptop broker for the Phase 2 spikes: the broker (cloud local, in memory) with the Phase 1 fake
+# OIDC issuer, real GitHub as the SCM and a smee.io forwarder for webhooks. Driven by lib.sh,
+# which sets SPIKE_STATE (certs, bundles, config) and the ports. Stop the root compose stack first:
+# both publish 127.0.0.1:8080.
+name: ibroker-phase2
+
+services:
+  # `fakes serve` always starts the fake GitHub as well and cannot run "OIDC only"; -github-url is
+  # required but nothing points at it, because the broker's github_api is the real GitHub.
+  fakes:
+    image: ibroker/fakes:phase2
+    build:
+      context: ../../..
+      target: fakes
+    command:
+      - serve
+      - -oidc-url=https://fakes:8441
+      - -github-url=https://fakes:8442
+      - -tls-cert=/certs/tls.pem
+      - -tls-key=/certs/tls.key
+    volumes:
+      - ${SPIKE_STATE:?run through lib.sh}/certs:/certs:ro
+    ports:
+      - "127.0.0.1:${SPIKE_CONTROL_PORT:-19091}:8443"
+    healthcheck:
+      test: ["CMD", "/fakes", "healthcheck", "http://127.0.0.1:8443/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # No shell in the image, so no container healthcheck: lib.sh polls /healthz.
+  ibroker:
+    image: ibroker/ibroker:phase2
+    build:
+      context: ../../..
+      args:
+        VERSION: phase2
+    restart: "no"
+    environment:
+      IBROKER_CONFIG: /etc/ibroker/config.yaml
+      IBROKER_ALLOW_LOCAL: "1"
+      PORT: "8080"
+      # Go adds the files in SSL_CERT_DIR to the system roots; SSL_CERT_FILE would replace them and
+      # break api.github.com.
+      SSL_CERT_DIR: /etc/ibroker/ca
+    volumes:
+      - ${SPIKE_STATE:?run through lib.sh}/config.yaml:/etc/ibroker/config.yaml:ro
+      - ${SPIKE_STATE}/bundles:/etc/ibroker/bundles:ro
+      - ${SPIKE_STATE}/certs/ca.pem:/etc/ibroker/ca/fakes-ca.pem:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      fakes:
+        condition: service_healthy
+
+  smeefwd:
+    image: ibroker/smeefwd:phase2
+    build:
+      context: ../../..
+      dockerfile: test/spikes/phase2/Dockerfile.smeefwd
+    restart: unless-stopped
+    environment:
+      SMEE_URL: ${SMEE_URL:-https://smee.io/unset}
+    command: ["-target", "http://ibroker:8080/v1/webhooks/github"]
+    depends_on:
+      - ibroker

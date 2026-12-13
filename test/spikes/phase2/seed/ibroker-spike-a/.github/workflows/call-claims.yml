@@ -1,0 +1,9 @@
+# SP-8: calls the reusable workflow in ibroker-spike-b on a protected and an unprotected branch.
+name: call-claims
+on:
+  workflow_dispatch:
+jobs:
+  claims:
+    permissions:
+      id-token: write
+    uses: leniva-ab/ibroker-spike-b/.github/workflows/claims.yml@main

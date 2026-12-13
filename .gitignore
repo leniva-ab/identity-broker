@@ -9,3 +9,4 @@ coverage.out
 *.tfstate.*
 .ibroker-layer/
 .ibroker-layer.zip
+/test/spikes/phase2/policy/

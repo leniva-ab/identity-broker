@@ -1,0 +1,20 @@
+# SP-8: a reusable workflow that prints selected claims of its own OIDC token. It never prints the token.
+name: claims
+on:
+  workflow_call:
+jobs:
+  claims:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Print selected claims
+        run: |
+          set -euo pipefail
+          jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ibroker-phase2" | jq -r .value)
+          echo "::add-mask::$jwt"
+          payload=$(printf '%s' "$jwt" | cut -d. -f2 | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+          printf '%s' "$payload" | base64 -d |
+            jq -r '"CLAIM ref=\(.ref) ref_protected=\(.ref_protected) job_workflow_ref=\(.job_workflow_ref) job_workflow_sha=\(.job_workflow_sha) runner_environment=\(.runner_environment)"'

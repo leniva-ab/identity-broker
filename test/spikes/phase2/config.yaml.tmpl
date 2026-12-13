@@ -1,0 +1,28 @@
+# Rendered by lib.sh (config). Dollar-brace names come from the environment; the loader does no
+# expansion of its own.
+cloud: local
+mode: combined
+audience: ibroker-phase2
+public_url: http://127.0.0.1:8080
+webhook_url: ${SMEE_URL}
+oidc_issuer: https://fakes:8441
+deps_author_user_ids: [${DEPS_AUTHOR_ID}]
+owners:
+  - owner_id: ${ORG_ID}
+    login: leniva-ab
+    kind: organization
+    policy_repository_id: ${POLICY_REPO_ID}
+    bundle_path: /etc/ibroker/bundles/leniva-ab.tar.gz
+    bundle_sha256: "${ORG_BUNDLE_SHA}"
+    onboarding:
+      workflow_ref: leniva-ab/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main
+      actor_id: 88633794
+  - owner_id: ${USER_ID}
+    login: aydabd
+    kind: user
+    policy_repository_id: ${POLICY_REPO_ID}
+    bundle_path: /etc/ibroker/bundles/aydabd.tar.gz
+    bundle_sha256: "${USER_BUNDLE_SHA}"
+    onboarding:
+      workflow_ref: aydabd/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main
+      actor_id: 88633794

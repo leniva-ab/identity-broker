@@ -1,0 +1,13 @@
+# Forwarder from a smee.io channel to the broker's webhook endpoint (stdlib only).
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
+ARG TARGETOS TARGETARCH
+ENV CGO_ENABLED=0
+WORKDIR /src
+COPY go.mod ./
+COPY test/spikes/phase2/cmd/smeefwd ./test/spikes/phase2/cmd/smeefwd
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /out/smeefwd ./test/spikes/phase2/cmd/smeefwd
+
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+COPY --from=build /out/smeefwd /smeefwd
+USER nonroot
+ENTRYPOINT ["/smeefwd"]

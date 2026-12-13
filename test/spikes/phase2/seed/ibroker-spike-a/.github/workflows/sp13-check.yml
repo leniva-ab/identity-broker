@@ -1,0 +1,17 @@
+# SP-13: posts a check named pr-policy with the workflow's GITHUB_TOKEN. The ruleset wants that
+# check from the governance App, so this one must not satisfy it.
+name: sp13-check
+on:
+  pull_request:
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    permissions:
+      checks: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/check-runs" \
+            -f name=pr-policy -f head_sha="$SHA" -f status=completed -f conclusion=success

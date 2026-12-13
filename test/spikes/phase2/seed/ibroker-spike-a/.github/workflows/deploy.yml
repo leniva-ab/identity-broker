@@ -1,0 +1,10 @@
+# SP-11, SP-16: a deployment to the gcp-dev environment, which the deploy-gate App guards.
+name: deploy
+on:
+  workflow_dispatch:
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: gcp-dev
+    steps:
+      - run: echo "deploying ref=$GITHUB_REF sha=$GITHUB_SHA"
