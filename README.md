@@ -2,7 +2,12 @@
 
 Gives CI jobs short-lived, narrowly scoped GitHub App tokens in exchange for their own OIDC identity, under central policy. Creates the organization's GitHub Apps and keeps their private keys only in a cloud KMS. Runs on GCP or AWS.
 
-**Status:** Phase 1 (local build) complete: the broker, fakes, emulator adapters and end-to-end suites run locally. Nothing is deployed and no real GitHub or cloud is used yet.
+**Status:** Phase 2 (real GitHub, no cloud) content in place:
+- First pre-release `v0.1.0-alpha.1`.
+- All seven repositories from [SPEC §12](docs/SPEC.md) filled and green.
+- `org-config` applied, with rulesets created but disabled.
+
+The spike kit for SP-4..SP-17 ([test/spikes/phase2/RUNBOOK.md](test/spikes/phase2/RUNBOOK.md)) is ready, but no spike has run yet: they need the owner to create test GitHub Apps. Nothing is deployed to a cloud.
 
 ## Read in order
 
