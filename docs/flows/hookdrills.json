@@ -354,7 +354,7 @@
       "to": "broker",
       "gate": "commits",
       "result": "fail",
-      "why": "Not every commit is from Dependabot and verified.",
+      "why": "Not every commit is from the bot user and verified.",
       "guard": {
         "threat": "Code smuggled into an auto-merged PR",
         "control": "Author, committer and signature checked on every commit; GitHub dismisses stale approvals on push",

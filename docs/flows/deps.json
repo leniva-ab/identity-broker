@@ -309,7 +309,7 @@
       "to": "broker",
       "gate": "change",
       "result": "pass",
-      "why": "Only manifests and the lock files bound to the bumped packages changed. Lock file lines stay inside the bumped modules at the exact versions; 4.17.20 to 4.17.21 is a patch, read from the diff, not the title.",
+      "why": "Only manifests and the lock files bound to the bumped packages changed. Lock file lines stay inside the bumped modules at the exact versions; 4.17.20 to 4.17.21 is a patch, read from the diff, not the title. Only patch or minor bumps pass, and npm 0.0.x versions are never auto-approved.",
       "guard": {
         "threat": "Major bump or code change hidden in a dependency PR, or a lock file that pulls in more",
         "control": "File allowlist, version parse, lock file bound to the bumps",
