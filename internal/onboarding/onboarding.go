@@ -335,7 +335,7 @@ func (s *Service) Page(ctx context.Context, state string) ([]byte, *core.BrokerE
 	}
 	page, err := renderPage(
 		appsNewURL(s.web(), oc.Kind, oc.Login, state),
-		buildManifest(m, appName(oc.Login, st), st.Role, s.publicURL()),
+		buildManifest(m, appName(oc.Login, st), st.Role, s.publicURL(), s.d.Config.WebhookURL),
 	)
 	if err != nil {
 		return deny(core.Deny(503, core.ReasonStoreUnavailable).WithErr(err), st.OwnerID, st.Role)

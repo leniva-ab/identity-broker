@@ -20,6 +20,7 @@ type Config struct {
 	Mode              string        `yaml:"mode"`
 	Audience          string        `yaml:"audience"`
 	PublicURL         string        `yaml:"public_url"`
+	WebhookURL        string        `yaml:"webhook_url"`
 	Owners            []OwnerConfig `yaml:"owners"`
 	DisabledRoles     []string      `yaml:"disabled_roles"`
 	GitHubAPI         string        `yaml:"github_api"`
@@ -139,6 +140,14 @@ func (c *Config) validate() error {
 	}
 	if c.PublicURL != "" {
 		urls["public_url"] = c.PublicURL
+	}
+	if c.WebhookURL != "" {
+		if c.Cloud != "local" {
+			return errors.New("webhook_url is only allowed with cloud local")
+		}
+		if err := checkURL(false, c.WebhookURL); err != nil {
+			return fmt.Errorf("webhook_url: %w", err)
+		}
 	}
 	for name, u := range urls {
 		if err := checkURL(c.Cloud == "local", u); err != nil {

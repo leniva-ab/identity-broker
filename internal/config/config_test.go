@@ -107,6 +107,29 @@ func TestCombinedModeOnlyOnLocalCloud(t *testing.T) {
 	}
 }
 
+func TestWebhookURLLocalOnly(t *testing.T) {
+	_, err := Load(write(t, base+"webhook_url: https://smee.io/x\n"))
+	if err == nil || !strings.Contains(err.Error(), "webhook_url") {
+		t.Fatalf("gcp webhook_url: %v", err)
+	}
+	local := strings.Replace(base, "cloud: gcp", "cloud: local", 1) +
+		"webhook_url: https://smee.io/x\ngithub_api: http://127.0.0.1:9000\ngithub_web: http://localhost:9001\n"
+	local = strings.Replace(local, "https://broker.example.com", "http://localhost:8080", 1)
+	c, err := Load(write(t, local))
+	if err != nil || c.WebhookURL != "https://smee.io/x" {
+		t.Fatalf("local webhook_url: %v %+v", err, c)
+	}
+}
+
+func TestWebhookURLMustBeHTTPS(t *testing.T) {
+	local := strings.Replace(base, "cloud: gcp", "cloud: local", 1) +
+		"webhook_url: http://smee.io/x\ngithub_api: http://127.0.0.1:9000\ngithub_web: http://localhost:9001\n"
+	local = strings.Replace(local, "https://broker.example.com", "http://localhost:8080", 1)
+	if _, err := Load(write(t, local)); err == nil || !strings.Contains(err.Error(), "webhook_url") {
+		t.Fatalf("http webhook_url: %v", err)
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	owner2 := `  - owner_id: 42
     login: other
