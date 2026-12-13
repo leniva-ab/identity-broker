@@ -133,6 +133,8 @@ type fx struct {
 	seq    atomic.Int64
 	custo  core.KeyCustody
 	d      core.SecretStore
+	// stOverride replaces the store the service sees.
+	stOverride core.StateStore
 }
 
 func newFx(t *testing.T) *fx {
@@ -164,6 +166,13 @@ func newFx(t *testing.T) *fx {
 	return f
 }
 
+func (f *fx) stateStore() core.StateStore {
+	if f.stOverride != nil {
+		return f.stOverride
+	}
+	return f.st
+}
+
 func (f *fx) secrets() core.SecretStore {
 	if f.d != nil {
 		return f.d
@@ -178,7 +187,7 @@ func (f *fx) build() {
 	})
 	f.svc = onboarding.New(onboarding.Deps{
 		Verifier: v, Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
-		Custody: f.custo, Store: f.st, Audit: f.au, SCM: f.scm, Secrets: f.secrets(),
+		Custody: f.custo, Store: f.stateStore(), Audit: f.au, SCM: f.scm, Secrets: f.secrets(),
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
 			return "audit-" + strconv.FormatInt(f.seq.Add(1), 10)
@@ -504,19 +513,53 @@ func TestRotation(t *testing.T) {
 	if be := f.svc.Callback(ctx, code, state); be != nil {
 		t.Fatalf("callback: %v", be)
 	}
+	// The live App keeps serving; the new one waits as pending.
 	reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release")
-	if reg.AppID != 701 || reg.KeyRef != next || reg.Status != "registered" {
-		t.Fatalf("registration %+v", reg)
+	if reg.AppID != 700 || reg.KeyRef != normal || reg.Status != "registered" {
+		t.Fatalf("live registration changed: %+v", reg)
+	}
+	pend, ok, _ := f.st.GetRegistration(ctx, ownerID, "release@next")
+	if !ok || pend.AppID != 701 || pend.KeyRef != next || pend.Status != "pending" {
+		t.Fatalf("pending registration %+v ok=%v", pend, ok)
 	}
 	if ks, _ := f.kc.Describe(ctx, next); ks != core.KeyEnabled {
 		t.Fatalf("next key %v", ks)
 	}
-	// The old key stays enabled: it signed for the previous App.
 	if ks, _ := f.kc.Describe(ctx, normal); ks != core.KeyEnabled {
 		t.Fatalf("normal key %v", ks)
 	}
-	// The live registration sits in -next, so the next rotation targets the base slot,
-	// which is still enabled.
+	// A second rotation while one is pending targets the same, enabled slot.
+	if _, be := f.start("release", true, nil); be == nil || be.Status != 409 || be.Reason != core.ReasonAlreadyOnboarded {
+		t.Fatalf("rotate while pending: %+v", be)
+	}
+
+	// Promote needs the new App to be installed.
+	f.gh.TrustAppKey(701, &k.PublicKey)
+	if be := f.promote("release"); be == nil || be.Status != 400 || be.Matcher != "installation" {
+		t.Fatalf("promote without installation: %+v", be)
+	}
+	if reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release"); reg.AppID != 700 {
+		t.Fatalf("failed promote changed the live App: %+v", reg)
+	}
+	f.gh.AddInstallation(701, 9701, ownerID)
+	if be := f.promote("release"); be != nil {
+		t.Fatalf("promote: %v", be)
+	}
+	reg, _, _ = f.st.GetRegistration(ctx, ownerID, "release")
+	if reg.AppID != 701 || reg.KeyRef != next || reg.Status != "registered" || reg.Role != "release" {
+		t.Fatalf("promoted registration %+v", reg)
+	}
+	if _, ok, _ := f.st.GetRegistration(ctx, ownerID, "release@next"); ok {
+		t.Fatal("pending registration survived the promotion")
+	}
+	if got, ok, _ := f.st.GetRegistrationByAppID(ctx, 701); !ok || got.Role != "release" {
+		t.Fatalf("by app id: %+v ok=%v", got, ok)
+	}
+	if be := f.promote("release"); be == nil || be.Matcher != "pending" {
+		t.Fatalf("promote with nothing pending: %+v", be)
+	}
+
+	// The live registration sits in -next, so the next rotation targets the base slot.
 	if _, be := f.start("release", true, nil); be == nil || be.Status != 409 || be.Reason != core.ReasonAlreadyOnboarded {
 		t.Fatalf("rotate into enabled base slot: %+v", be)
 	}
@@ -532,9 +575,112 @@ func TestRotation(t *testing.T) {
 		t.Fatalf("second callback: %v", be)
 	}
 	reg, _, _ = f.st.GetRegistration(ctx, ownerID, "release")
-	if reg.AppID != 702 || reg.KeyRef != normal {
-		t.Fatalf("registration %+v", reg)
+	if reg.AppID != 701 {
+		t.Fatalf("live registration %+v", reg)
 	}
+	if pend, _, _ := f.st.GetRegistration(ctx, ownerID, "release@next"); pend.AppID != 702 || pend.KeyRef != normal {
+		t.Fatalf("pending %+v", pend)
+	}
+}
+
+func (f *fx) promote(role string) *core.BrokerError {
+	return f.svc.Promote(context.Background(), f.iss.Sign(f.claims(nil)), role)
+}
+
+func TestPromoteChecksAnchor(t *testing.T) {
+	f := newFx(t)
+	f.emptySlot("release")
+	if be := f.svc.Promote(context.Background(), f.iss.Sign(f.claims(func(c map[string]any) { c["environment"] = "other" })), "release"); be == nil || be.Reason != core.ReasonNoMatchingRule || be.AuditID == "" {
+		t.Fatalf("wrong anchor: %+v", be)
+	}
+	if be := f.promote("nope"); be == nil || be.Reason != core.ReasonUnknownRole {
+		t.Fatalf("unknown role: %+v", be)
+	}
+}
+
+func TestRotationAppNameDiffersPerSlot(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	normal := f.emptySlot("release")
+	f.onboard("release", 720, 0)
+	f.kc.Create(normal + "-next")
+	page, be := f.svc.Page(ctx, f.mustStart("release", true))
+	if be != nil {
+		t.Fatal(be)
+	}
+	if got := pageManifest(t, page).Name; got != "leniva-ab-release-2" {
+		t.Fatalf("rotation app name %q", got)
+	}
+}
+
+// Two callbacks into one slot: the loser must write nothing and must not record a failure
+// over the winner.
+func TestConcurrentCallbacksOneWinner(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	ref := f.emptySlot("deps-approve")
+	s1 := f.mustStart("deps-approve", false)
+	s2 := f.mustStart("deps-approve", false)
+
+	bs := &barrierStore{StateStore: f.st, release: make(chan struct{})}
+	cs := &countSecrets{SecretStore: f.sec}
+	f.stOverride, f.d = bs, cs
+	f.build()
+	bs.armed.Store(true)
+
+	k := newKey(t, 0)
+	c1 := f.setConv(f.conversion("deps-approve", 1100, k, pkcs1PEM(k)))
+	c2 := f.setConv(f.conversion("deps-approve", 1101, k, pkcs1PEM(k)))
+	res := make(chan *core.BrokerError, 2)
+	go func() { res <- f.svc.Callback(ctx, c1, s1) }()
+	go func() { res <- f.svc.Callback(ctx, c2, s2) }()
+	a, b := <-res, <-res
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want exactly one winner: %v / %v", a, b)
+	}
+	loser := a
+	if loser == nil {
+		loser = b
+	}
+	if loser.Status != 409 || loser.Reason != core.ReasonAlreadyOnboarded {
+		t.Fatalf("loser: %+v", loser)
+	}
+	if n := cs.puts.Load(); n != 1 {
+		t.Fatalf("secret writes = %d, want 1", n)
+	}
+	reg, ok, _ := f.st.GetRegistration(ctx, ownerID, "deps-approve")
+	if !ok || reg.Status != "registered" || reg.KeyRef != ref {
+		t.Fatalf("registration %+v ok=%v", reg, ok)
+	}
+}
+
+// barrierStore holds the slot reservation of each callback until two arrived, so both
+// callbacks reach the slot at the same moment.
+type barrierStore struct {
+	core.StateStore
+	armed   atomic.Bool
+	n       atomic.Int32
+	release chan struct{}
+}
+
+func (b *barrierStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
+	if kind == "onboarding-slot" && b.armed.Load() {
+		if b.n.Add(1) == 2 {
+			close(b.release)
+		}
+		<-b.release
+	}
+	return b.StateStore.Reserve(ctx, kind, key, exp)
+}
+
+type countSecrets struct {
+	core.SecretStore
+	puts atomic.Int32
+}
+
+func (c *countSecrets) Put(ctx context.Context, name string, v []byte) error {
+	c.puts.Add(1)
+	return c.SecretStore.Put(ctx, name, v)
 }
 
 func TestSecondStartCannotClobberFirstRegistration(t *testing.T) {

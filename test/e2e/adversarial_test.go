@@ -228,6 +228,55 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		if imports != 1 {
 			t.Fatalf("%d key imports, want 1", imports)
 		}
+
+		// A rotation leaves the live App serving until it is promoted.
+		t.Run("rotation waits for promote", func(t *testing.T) {
+			e := newEnv(t, opts{})
+			oldApp := e.appIDs["release"]
+			key, _ := sharedKey(t)
+			const newApp = int64(777001)
+			e.gh.TrustAppKey(newApp, &key.PublicKey)
+			head := map[string]string{"Authorization": "Bearer " + e.tok(map[string]any{
+				"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
+				"ref": "refs/heads/main", "event_name": "workflow_dispatch",
+			}, nil)}
+			post := func(body string) res {
+				head["Authorization"] = "Bearer " + e.tok(map[string]any{
+					"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
+					"ref": "refs/heads/main", "event_name": "workflow_dispatch",
+				}, nil)
+				return e.do("POST", e.onb.URL+"/v1/apps/onboarding", head, []byte(body))
+			}
+
+			start := post(`{"role":"release","rotate":true}`)
+			e.wantOK(start)
+			var u struct{ URL string }
+			_ = json.Unmarshal(start.raw, &u)
+			conv := e.conversion("release")
+			conv.AppID = newApp
+			e.gh.SetConversion("rot-code", conv)
+			e.wantOK(e.do("GET", e.onb.URL+"/v1/apps/callback?code=rot-code&state="+u.URL[strings.LastIndex(u.URL, "/")+1:], nil, nil))
+
+			mint := func(inst int64) int {
+				e.wantOK(e.exchangeClaims(releaseClaims(), nil, "release", nil, nil))
+				return len(e.ghRequests("POST", "/app/installations/"+strconv.FormatInt(inst, 10)+"/access_tokens"))
+			}
+			if mint(9000+oldApp) == 0 {
+				t.Fatal("the old App stopped minting after the rotation callback")
+			}
+			e.wantDeny(post(`{"role":"release","promote":true}`), 400, "BAD_REQUEST")
+
+			e.gh.AddInstallation(newApp, 9000+newApp, ownerID)
+			e.gh.AddRepo(9000+newApp, core.Repo{ID: repoA, OwnerID: ownerID, Name: "service-a", FullName: "leniva-ab/service-a"})
+			e.wantOK(post(`{"role":"release","promote":true}`))
+			reg, _, _ := e.store.GetRegistration(context.Background(), ownerID, "release")
+			if reg.AppID != newApp || reg.Status != "registered" {
+				t.Fatalf("registration after promote: %+v", reg)
+			}
+			if mint(9000+newApp) == 0 {
+				t.Fatal("the new App does not mint after promote")
+			}
+		})
 	})
 
 	t.Run("A-14", func(t *testing.T) {

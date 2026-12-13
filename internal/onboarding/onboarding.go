@@ -25,6 +25,8 @@ const (
 	stateTTL   = 10 * time.Minute
 	defaultWeb = "https://github.com"
 	nextSuffix = "-next"
+	// slotKind namespaces the reservations that serialise callbacks into one custody slot.
+	slotKind = "onboarding-slot"
 	// maxJTILen bounds what a token can make the replay store keep.
 	maxJTILen = 256
 )
@@ -75,13 +77,22 @@ func (s *Service) PageCSP() string { return pageCSP(s.web()) }
 
 func (s *Service) publicURL() string { return strings.TrimRight(s.d.Config.PublicURL, "/") }
 
-// Start verifies the caller against the owner's onboarding anchor and returns the page URL.
-func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) (string, *core.BrokerError) {
+// caller is a request that passed the checks Start and Promote share.
+type caller struct {
+	claims core.Claims
+	oc     config.OwnerConfig
+	bundle *policy.Bundle
+	cl     map[string]any
+}
+
+// authorize verifies rawOIDC against the owner's onboarding anchor and reserves its jti. On a
+// denial the returned error carries the audit ID.
+func (s *Service) authorize(ctx context.Context, rawOIDC, role string) (caller, *core.BrokerError) {
 	var owner int64
 	var cl map[string]any
-	deny := func(be *core.BrokerError) (string, *core.BrokerError) {
+	deny := func(be *core.BrokerError) (caller, *core.BrokerError) {
 		be.AuditID = s.auditDeny(ctx, be, role, owner, cl)
-		return "", be
+		return caller{}, be
 	}
 
 	claims, err := s.d.Verifier.Verify(ctx, rawOIDC)
@@ -126,6 +137,20 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 	if !fresh {
 		return deny(core.Deny(401, core.ReasonOIDCReplay))
 	}
+	return caller{claims: claims, oc: oc, bundle: bundle, cl: cl}, nil
+}
+
+// Start verifies the caller against the owner's onboarding anchor and returns the page URL.
+func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) (string, *core.BrokerError) {
+	c, be := s.authorize(ctx, rawOIDC, role)
+	if be != nil {
+		return "", be
+	}
+	owner := c.claims.RepositoryOwnerID
+	deny := func(be *core.BrokerError) (string, *core.BrokerError) {
+		be.AuditID = s.auditDeny(ctx, be, role, owner, c.cl)
+		return "", be
+	}
 
 	keyRef, be := s.chooseKeyRef(ctx, owner, role, rotate)
 	if be != nil {
@@ -138,7 +163,7 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 	}
 	now := s.d.Now()
 	if err := s.d.Store.PutOnboardingState(ctx, core.OnboardingState{
-		State: state, OwnerID: owner, OwnerLogin: oc.Login, Role: role, Rotate: rotate,
+		State: state, OwnerID: owner, OwnerLogin: c.oc.Login, Role: role, Rotate: rotate,
 		KeyRef: keyRef, ExpiresAt: now.Add(stateTTL),
 	}); err != nil {
 		return deny(unavailable(err, core.ReasonStoreUnavailable))
@@ -146,7 +171,7 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 
 	rec := core.AuditRecord{
 		ID: s.d.NewID(), Time: now, Kind: "onboarding", Decision: "allow", Role: role,
-		OwnerID: owner, Claims: cl, BundleSHA: "sha256:" + bundle.SHA256,
+		OwnerID: owner, Claims: c.cl, BundleSHA: "sha256:" + c.bundle.SHA256,
 		Detail: map[string]any{"event": "start", "key_ref": keyRef, "rotate": rotate},
 	}
 	if err := s.d.Audit.Write(ctx, rec); err != nil {
@@ -155,6 +180,70 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		return "", ae
 	}
 	return s.publicURL() + "/v1/apps/onboarding/" + state, nil
+}
+
+// Promote makes the App a rotation created the live App of its role, once the owner's admin
+// installed it. Until then the old App keeps serving exchanges and webhooks.
+func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.BrokerError {
+	c, be := s.authorize(ctx, rawOIDC, role)
+	if be != nil {
+		return be
+	}
+	owner := c.claims.RepositoryOwnerID
+	deny := func(be *core.BrokerError) *core.BrokerError {
+		be.AuditID = s.auditDeny(ctx, be, role, owner, c.cl)
+		return be
+	}
+	missing := func(matcher string) *core.BrokerError {
+		be := core.Deny(400, core.ReasonBadRequest)
+		be.Matcher = matcher
+		return be
+	}
+
+	pending, found, err := s.d.Store.GetRegistration(ctx, owner, core.PendingRole(role))
+	if err != nil {
+		return deny(unavailable(err, core.ReasonStoreUnavailable))
+	}
+	if !found || pending.Status != "pending" {
+		return deny(missing("pending"))
+	}
+
+	now := s.d.Now()
+	jwt, err := core.BuildAppJWT(ctx, s.d.Custody, pending.KeyRef, pending.AppID, now)
+	if err != nil {
+		return deny(unavailable(err, core.ReasonKMSUnavailable))
+	}
+	if _, err := s.d.SCM.FindInstallation(ctx, jwt, owner); err != nil {
+		var ie *core.BrokerError
+		if errors.As(err, &ie) && ie.Reason == core.ReasonOwnerNotTrusted {
+			return deny(missing("installation"))
+		}
+		return deny(unavailable(err, core.ReasonSCMUnavailable))
+	}
+
+	// The pending entry holds the App ID, and the live entry cannot take it while it does.
+	if err := s.d.Store.DeleteRegistration(ctx, owner, core.PendingRole(role)); err != nil {
+		return deny(unavailable(err, core.ReasonStoreUnavailable))
+	}
+	live := pending
+	live.Role, live.Status = role, "registered"
+	if err := s.d.Store.PutRegistration(ctx, live); err != nil {
+		// Put the pending entry back so the promotion can be retried.
+		_ = s.d.Store.PutRegistration(context.WithoutCancel(ctx), pending)
+		return deny(unavailable(err, core.ReasonStoreUnavailable))
+	}
+
+	rec := core.AuditRecord{
+		ID: s.d.NewID(), Time: now, Kind: "onboarding", Decision: "allow", Role: role,
+		OwnerID: owner, Claims: c.cl, BundleSHA: "sha256:" + c.bundle.SHA256,
+		Detail: map[string]any{"event": "promote", "app_id": live.AppID, "key_ref": live.KeyRef},
+	}
+	if err := s.d.Audit.Write(ctx, rec); err != nil {
+		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
+		ae.AuditID = rec.ID
+		return ae
+	}
+	return nil
 }
 
 func anchorMatches(oc config.OwnerConfig, c core.Claims) bool {
@@ -241,12 +330,22 @@ func (s *Service) Page(ctx context.Context, state string) ([]byte, *core.BrokerE
 	}
 	page, err := renderPage(
 		appsNewURL(s.web(), oc.Kind, oc.Login, state),
-		buildManifest(m, oc.Login, st.Role, s.publicURL()),
+		buildManifest(m, appName(oc.Login, st), st.Role, s.publicURL()),
 	)
 	if err != nil {
 		return deny(core.Deny(503, core.ReasonStoreUnavailable).WithErr(err), st.OwnerID, st.Role)
 	}
 	return page, nil
+}
+
+// appName is the App's name, which GitHub keeps unique across all accounts: the alternate slot
+// of a rotation gets a "-2" so the new App can exist beside the old one.
+func appName(login string, st core.OnboardingState) string {
+	name := login + "-" + st.Role
+	if strings.HasSuffix(st.KeyRef, nextSuffix) {
+		name += "-2"
+	}
+	return name
 }
 
 // Callback finishes the flow: it trades the manifest code for the App, checks it is the App
@@ -285,7 +384,17 @@ func (s *Service) Callback(ctx context.Context, code, state string) *core.Broker
 		return s.failCallback(ctx, core.Deny(400, core.ReasonOnboardingMismatch), st, conv.AppID)
 	}
 
-	// Two starts can both pass the Start checks; only the first callback may import.
+	// Two starts can both pass the Start checks. The reservation lets one callback at a time
+	// into the slot, and the recheck under it sees what the previous one left, so the loser
+	// writes no secret and records nothing over the winner.
+	won, err := s.d.Store.Reserve(ctx, slotKind, st.KeyRef, now.Add(stateTTL))
+	if err != nil {
+		return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
+	}
+	if !won {
+		return s.failCallback(ctx, core.Deny(409, core.ReasonAlreadyOnboarded), st, conv.AppID)
+	}
+	defer func() { _ = s.d.Store.Release(context.WithoutCancel(ctx), slotKind, st.KeyRef) }()
 	if be := s.recheckSlot(ctx, st); be != nil {
 		return s.failCallback(ctx, be, st, conv.AppID)
 	}
@@ -308,10 +417,15 @@ func (s *Service) Callback(ctx context.Context, code, state string) *core.Broker
 		return s.importFailed(ctx, st, conv, core.Deny(503, core.ReasonKMSUnavailable).WithErr(err))
 	}
 
-	if err := s.d.Store.PutRegistration(ctx, core.Registration{
+	// A rotation's App stays pending until Promote, so the old App keeps serving meanwhile.
+	reg := core.Registration{
 		OwnerID: st.OwnerID, Role: st.Role, AppID: conv.AppID, ClientID: conv.ClientID,
 		Slug: conv.Slug, KeyRef: st.KeyRef, Status: "registered",
-	}); err != nil {
+	}
+	if st.Rotate {
+		reg.Role, reg.Status = core.PendingRole(st.Role), "pending"
+	}
+	if err := s.d.Store.PutRegistration(ctx, reg); err != nil {
 		return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
 	}
 

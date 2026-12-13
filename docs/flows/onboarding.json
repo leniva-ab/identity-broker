@@ -273,10 +273,25 @@
     },
     {
       "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "reserve role slot",
+      "why": "Two callbacks can reach the same slot together. Only the one that reserves the slot goes on; the other gets 409 and writes nothing. The reservation is released when the callback ends.",
+      "trace": "store.reserve"
+    },
+    {
+      "from": "store",
+      "to": "broker",
+      "kind": "data",
+      "label": "reserved",
+      "why": "This callback holds the slot."
+    },
+    {
+      "from": "broker",
       "to": "kms",
       "kind": "data",
       "label": "describe role slot again",
-      "why": "Two starts can both pass the first check; the slot is read again before anything is written.",
+      "why": "Two starts can both pass the first check; under the reservation the slot is read again before anything is written.",
       "trace": "kms.describe"
     },
     {

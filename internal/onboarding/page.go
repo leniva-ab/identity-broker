@@ -40,14 +40,14 @@ type hookDoc struct {
 }
 
 // buildManifest returns the bundle manifest of role with the fields the broker owns overridden.
-func buildManifest(m policy.Manifest, login, role, publicURL string) manifestDoc {
+func buildManifest(m policy.Manifest, name, role, publicURL string) manifestDoc {
 	perms := make(map[string]string, len(m.DefaultPermissions))
 	for k, v := range m.DefaultPermissions {
 		perms[k] = v
 	}
 	events := append([]string{}, m.DefaultEvents...)
 	return manifestDoc{
-		Name: login + "-" + role, URL: publicURL, RedirectURL: publicURL + "/v1/apps/callback",
+		Name: name, URL: publicURL, RedirectURL: publicURL + "/v1/apps/callback",
 		Description: m.Description, Public: false, DefaultPermissions: perms, DefaultEvents: events,
 		HookAttributes: hookDoc{URL: publicURL + "/v1/webhooks/github", Active: policy.WebhookRole(role)},
 	}

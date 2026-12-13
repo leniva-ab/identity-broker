@@ -30,6 +30,8 @@ type TokenExchanger interface {
 // Onboarder drives GitHub App registration (onboarding mode).
 type Onboarder interface {
 	Start(ctx context.Context, rawOIDC, role string, rotate bool) (string, *core.BrokerError)
+	// Promote makes the App a rotation created the live App of the role.
+	Promote(ctx context.Context, rawOIDC, role string) *core.BrokerError
 	Page(ctx context.Context, state string) ([]byte, *core.BrokerError)
 	// PageCSP is the Content-Security-Policy the server sets on the page Page returns.
 	PageCSP() string
@@ -249,11 +251,22 @@ func (s *srv) onboardStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Role   string `json:"role"`
-		Rotate bool   `json:"rotate"`
+		Role    string `json:"role"`
+		Rotate  bool   `json:"rotate"`
+		Promote bool   `json:"promote"`
 	}
-	if !decodeStrict(w, r, maxOnboardBody, &body) || strings.TrimSpace(body.Role) == "" {
+	if !decodeStrict(w, r, maxOnboardBody, &body) || strings.TrimSpace(body.Role) == "" || (body.Rotate && body.Promote) {
 		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
+		return
+	}
+	if body.Promote {
+		if be := s.h.Onboarding.Promote(r.Context(), raw, body.Role); be != nil {
+			fail(w, be)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Promoted bool `json:"promoted"`
+		}{true})
 		return
 	}
 	url, be := s.h.Onboarding.Start(r.Context(), raw, body.Role, body.Rotate)

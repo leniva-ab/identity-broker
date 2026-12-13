@@ -39,11 +39,17 @@ type fakeOnboard struct {
 	page     []byte
 	gotCode  string
 	gotState string
+	promotes int
 }
 
 func (f *fakeOnboard) Start(_ context.Context, raw, role string, rotate bool) (string, *core.BrokerError) {
 	f.gotRaw, f.gotRole, f.gotRot = raw, role, rotate
 	return f.url, f.be
+}
+
+func (f *fakeOnboard) Promote(_ context.Context, raw, role string) *core.BrokerError {
+	f.gotRaw, f.gotRole, f.promotes = raw, role, f.promotes+1
+	return f.be
 }
 
 func (f *fakeOnboard) Page(_ context.Context, state string) ([]byte, *core.BrokerError) {
@@ -299,6 +305,13 @@ func TestOnboarding(t *testing.T) {
 	w := do(h, "POST", "/v1/apps/onboarding", `{"role":"release","rotate":true}`, bearer)
 	if w.Code != 200 || w.Body.String() != `{"url":"https://x/y"}`+"\n" || fo.gotRaw != "abc.def.ghi" || fo.gotRole != "release" || !fo.gotRot {
 		t.Fatalf("%d %q %+v", w.Code, w.Body.String(), fo)
+	}
+	w = do(h, "POST", "/v1/apps/onboarding", `{"role":"release","promote":true}`, bearer)
+	if w.Code != 200 || w.Body.String() != `{"promoted":true}`+"\n" || fo.promotes != 1 || fo.gotRole != "release" {
+		t.Fatalf("promote %d %q %+v", w.Code, w.Body.String(), fo)
+	}
+	if w := do(h, "POST", "/v1/apps/onboarding", `{"role":"release","promote":true,"rotate":true}`, bearer); w.Code != 400 || fo.promotes != 1 {
+		t.Errorf("rotate and promote together: %d", w.Code)
 	}
 	for name, body := range map[string]string{
 		"unknown": `{"role":"r","x":1}`, "no role": `{}`, "big": `{"role":"` + strings.Repeat("a", 4<<10) + `"}`,

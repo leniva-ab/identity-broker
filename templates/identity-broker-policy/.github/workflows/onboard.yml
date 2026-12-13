@@ -21,6 +21,10 @@ on:
         description: Create a new App for an already onboarded role
         type: boolean
         default: false
+      promote:
+        description: Make the rotated App live (after installing it on the same repositories)
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -37,6 +41,7 @@ jobs:
         env:
           ROLE: ${{ inputs.role }}
           ROTATE: ${{ inputs.rotate }}
+          PROMOTE: ${{ inputs.promote }}
           AUDIENCE: ${{ vars.IBROKER_AUDIENCE }}
           ONBOARDING_URL: ${{ vars.IBROKER_ONBOARDING_URL }}
         run: |
@@ -49,14 +54,18 @@ jobs:
             "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq --raw-output .value)"
           echo "::add-mask::${token}"
           body="$(jq --null-input --compact-output \
-            --arg role "$ROLE" --argjson rotate "$ROTATE" \
-            '{role: $role, rotate: $rotate}')"
+            --arg role "$ROLE" --argjson rotate "$ROTATE" --argjson promote "$PROMOTE" \
+            '{role: $role, rotate: $rotate, promote: $promote}')"
           response="$(curl --fail-with-body --silent --show-error \
             --request POST \
             --header "Authorization: Bearer ${token}" \
             --header "Content-Type: application/json" \
             --data "$body" \
             "${ONBOARDING_URL}/v1/apps/onboarding")"
+          if [ "$PROMOTE" = "true" ]; then
+            echo "### Promoted the pending App for \`${ROLE}\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           url="$(jq --raw-output .url <<<"$response")"
           {
             echo "### Onboarding URL for \`${ROLE}\`"
