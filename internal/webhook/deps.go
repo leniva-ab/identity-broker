@@ -118,6 +118,16 @@ func (rt *Router) deps(ctx context.Context, d delivery) {
 		fail("api", err)
 		return
 	}
+	// Commits and files were listed after the first read; the head must not have moved since.
+	again, err := rt.d.SCM.GetPullRequest(ctx, read, repo, number)
+	if err != nil {
+		fail("api", err)
+		return
+	}
+	if again.HeadSHA != pr.HeadSHA {
+		deny("head")
+		return
+	}
 	bumps, err := ParseBumps(files)
 	if err != nil {
 		deny("files")
@@ -146,7 +156,7 @@ func (rt *Router) deps(ctx context.Context, d delivery) {
 		return
 	}
 	defer releaseMerge()
-	if err := rt.d.SCM.EnableAutoMerge(ctx, merge, pr.NodeID, "SQUASH"); err != nil {
+	if err := rt.d.SCM.EnableAutoMerge(ctx, merge, pr.NodeID, "SQUASH", pr.HeadSHA); err != nil {
 		rt.record(ctx, d, "approved_only", "merge", err)
 		return
 	}

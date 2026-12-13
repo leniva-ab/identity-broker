@@ -291,6 +291,21 @@
     },
     {
       "from": "broker",
+      "to": "ghapi",
+      "kind": "sig",
+      "label": "read the PR head again",
+      "why": "Commits and files were read after the first look. If the head moved since, nothing is approved. Auto-merge later names this head too, so a later push cannot ride on the approval.",
+      "trace": "ghapi.get_pr"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "same head",
+      "why": "The head commit is unchanged."
+    },
+    {
+      "from": "broker",
       "to": "broker",
       "gate": "change",
       "result": "pass",

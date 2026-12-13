@@ -153,11 +153,11 @@ func (c *Client) Approve(ctx context.Context, token, repoFullName string, number
 	return err
 }
 
-const autoMergeMutation = `mutation($id: ID!, $method: PullRequestMergeMethod!) {
-  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method}) { clientMutationId }
+const autoMergeMutation = `mutation($id: ID!, $method: PullRequestMergeMethod!, $oid: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $oid}) { clientMutationId }
 }`
 
-func (c *Client) EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error {
+func (c *Client) EnableAutoMerge(ctx context.Context, token, prNodeID, method, expectedHeadOID string) error {
 	if c.base == nil {
 		return errors.New("github: invalid base url")
 	}
@@ -165,7 +165,10 @@ func (c *Client) EnableAutoMerge(ctx context.Context, token, prNodeID, method st
 	if m != "MERGE" && m != "SQUASH" && m != "REBASE" {
 		return errors.New("github: invalid merge method")
 	}
-	body := map[string]any{"query": autoMergeMutation, "variables": map[string]any{"id": prNodeID, "method": m}}
+	if expectedHeadOID == "" {
+		return errors.New("github: auto-merge needs the expected head commit")
+	}
+	body := map[string]any{"query": autoMergeMutation, "variables": map[string]any{"id": prNodeID, "method": m, "oid": expectedHeadOID}}
 	var out struct {
 		Errors []json.RawMessage `json:"errors"`
 	}

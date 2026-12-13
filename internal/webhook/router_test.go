@@ -60,16 +60,18 @@ func sharedKey(t *testing.T) *rsa.PrivateKey {
 }
 
 type fx struct {
-	t                   *testing.T
-	gh                  *fakegh.Server
-	st                  *store.Store
-	au                  *memory.Audit
-	bundle              *policy.Bundle
-	cfg                 *config.Config
-	secret              []byte
-	rt                  *webhook.Router
-	svc                 *exchange.Service
-	seq                 int
+	t      *testing.T
+	gh     *fakegh.Server
+	st     *store.Store
+	au     *memory.Audit
+	bundle *policy.Bundle
+	cfg    *config.Config
+	secret []byte
+	rt     *webhook.Router
+	svc    *exchange.Service
+	seq    int
+	// afterFiles runs once the PR files were listed, to move the PR under the router.
+	afterFiles          func()
 	storeErr, secretErr error
 	secrets             *secretsmem.Secrets
 	// workDeadline is the deadline of the context the delivery work ran under.
@@ -88,6 +90,20 @@ func (c ctxStore) GetRegistrationByAppID(ctx context.Context, appID int64) (core
 		return core.Registration{}, false, c.f.storeErr
 	}
 	return c.StateStore.GetRegistrationByAppID(ctx, appID)
+}
+
+// hookSCM lets a test change GitHub's state between two reads of the same delivery.
+type hookSCM struct {
+	webhook.SCM
+	f *fx
+}
+
+func (h hookSCM) ListPRFiles(ctx context.Context, token, repo string, n int) ([]core.PRFile, error) {
+	files, err := h.SCM.ListPRFiles(ctx, token, repo, n)
+	if h.f.afterFiles != nil {
+		h.f.afterFiles()
+	}
+	return files, err
 }
 
 type flakySecrets struct {
@@ -154,7 +170,7 @@ func newFx(t *testing.T) *fx {
 	})
 	f.rt = webhook.New(webhook.Deps{
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: ctxStore{f.st, f}, Audit: f.au,
-		Secrets: flakySecrets{secrets, f}, SCM: scm, Minter: f.svc,
+		Secrets: flakySecrets{secrets, f}, SCM: hookSCM{scm, f}, Minter: f.svc,
 	})
 	return f
 }
@@ -553,6 +569,13 @@ func TestDepsNoAction(t *testing.T) {
 		}},
 		{name: "committer unknown", check: "commits", setup: func(f *fx) {
 			f.gh.SetPRCommits(repoName, 7, []core.PRCommit{{SHA: "a", AuthorID: botID, Verified: true, VerificationReason: "valid"}})
+		}},
+		{name: "head moves after the files were read", check: "head", setup: func(f *fx) {
+			f.afterFiles = func() {
+				pr := core.PullRequest{Number: 7, NodeID: "PR_node_7", HeadSHA: strings.Repeat("2", 40), State: "open", HeadRef: "dependabot/go_modules/x",
+					BaseRef: "main", AuthorLogin: "dependabot[bot]", AuthorID: botID, AuthorType: "Bot"}
+				f.gh.AddPR(repoName, pr, []core.PRFile{{Filename: "go.mod", Status: "modified", Patch: goModBump}, {Filename: "go.sum", Status: "modified", Patch: goSumOK}}, []int64{botID, botID})
+			}
 		}},
 		{name: "300 commits may be truncated", check: "api", pr: func(_ *core.PullRequest, _ *[]core.PRFile, a *[]int64) {
 			*a = make([]int64, 300)

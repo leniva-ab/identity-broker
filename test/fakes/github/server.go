@@ -586,10 +586,12 @@ func (s *Server) graphql(w http.ResponseWriter, raw []byte) {
 		return
 	}
 	id, _ := req.Variables["id"].(string)
+	oid, _ := req.Variables["oid"].(string)
 	s.mu.Lock()
 	found := false
 	for _, p := range s.prs {
-		found = found || p.pr.NodeID == id
+		// GitHub refuses when the head moved since the caller looked.
+		found = found || (p.pr.NodeID == id && p.pr.HeadSHA == oid)
 	}
 	s.mu.Unlock()
 	if !found {

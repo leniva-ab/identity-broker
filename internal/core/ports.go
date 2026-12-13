@@ -83,7 +83,8 @@ type PRAPI interface {
 	// may be truncated (250 or more commits).
 	ListPRCommits(ctx context.Context, token, repoFullName string, number int) ([]PRCommit, error)
 	Approve(ctx context.Context, token, repoFullName string, number int, commitSHA string) error
-	EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error
+	// EnableAutoMerge is refused by GitHub if the PR head is no longer expectedHeadOID.
+	EnableAutoMerge(ctx context.Context, token, prNodeID, method, expectedHeadOID string) error
 }
 
 type CheckRun struct {

@@ -249,9 +249,9 @@ func (w scm) Approve(ctx context.Context, token, repo string, number int, commit
 	return w.in.Approve(ctx, token, repo, number, commitSHA)
 }
 
-func (w scm) EnableAutoMerge(ctx context.Context, token, prNodeID, method string) error {
+func (w scm) EnableAutoMerge(ctx context.Context, token, prNodeID, method, expectedHeadOID string) error {
 	w.r.add("ghapi", "ghapi.auto_merge")
-	return w.in.EnableAutoMerge(ctx, token, prNodeID, method)
+	return w.in.EnableAutoMerge(ctx, token, prNodeID, method, expectedHeadOID)
 }
 
 func (w scm) GetDeployment(ctx context.Context, token, repo string, id int64) (core.Deployment, error) {

@@ -120,19 +120,27 @@ func TestApprove(t *testing.T) {
 func TestEnableAutoMerge(t *testing.T) {
 	e := setup(t)
 	tok := e.instToken(t)
-	e.fake.AddPR("o/r", core.PullRequest{Number: 3, NodeID: "PR_node"}, nil, nil)
-	if err := e.c.EnableAutoMerge(context.Background(), tok, "PR_node", "squash"); err != nil {
+	e.fake.AddPR("o/r", core.PullRequest{Number: 3, NodeID: "PR_node", HeadSHA: "abc"}, nil, nil)
+	if err := e.c.EnableAutoMerge(context.Background(), tok, "PR_node", "squash", "abc"); err != nil {
 		t.Fatal(err)
 	}
 	last := e.fake.Requests()[len(e.fake.Requests())-1]
 	body, _ := last.Body.(map[string]any)
 	vars, _ := body["variables"].(map[string]any)
-	if last.Path != "/graphql" || vars["id"] != "PR_node" || vars["method"] != "SQUASH" {
+	if last.Path != "/graphql" || vars["id"] != "PR_node" || vars["method"] != "SQUASH" || vars["oid"] != "abc" {
 		t.Fatalf("req = %+v", last)
 	}
 	// GraphQL reports errors with HTTP 200.
-	err := e.c.EnableAutoMerge(context.Background(), tok, "PR_missing", "squash")
+	err := e.c.EnableAutoMerge(context.Background(), tok, "PR_missing", "squash", "abc")
 	if err == nil || errors.Is(err, core.ErrUnavailable) {
 		t.Fatalf("err = %v", err)
+	}
+	// A head that moved is refused, and an empty expected head never reaches GitHub.
+	if err := e.c.EnableAutoMerge(context.Background(), tok, "PR_node", "squash", "moved"); err == nil {
+		t.Fatal("moved head accepted")
+	}
+	n := len(e.fake.Requests())
+	if err := e.c.EnableAutoMerge(context.Background(), tok, "PR_node", "squash", ""); err == nil || len(e.fake.Requests()) != n {
+		t.Fatalf("empty head: err=%v", err)
 	}
 }

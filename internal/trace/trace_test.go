@@ -81,7 +81,7 @@ func (f fakeSCM) ListPRCommits(context.Context, string, string, int) ([]core.PRC
 	return nil, f.err
 }
 func (f fakeSCM) Approve(context.Context, string, string, int, string) error { return f.err }
-func (f fakeSCM) EnableAutoMerge(context.Context, string, string, string) error {
+func (f fakeSCM) EnableAutoMerge(context.Context, string, string, string, string) error {
 	return f.err
 }
 func (f fakeSCM) GetDeployment(context.Context, string, string, int64) (core.Deployment, error) {
