@@ -12,7 +12,9 @@ services:
 
   # AWS publishes no prebuilt image, so this builds the vendor's documented one (see the Dockerfile).
   aws:
-    image: ibroker/aws-emulator:1.0.1213.1
+    # Behind a profile so the GCP variant and test-emulators-gcp never build or need it.
+    profiles: ["aws"]
+    image: ibroker/aws-emulator:1.0.1218.1
     build:
       context: test/emulators/aws
     # Auth is off so the SDK's own random dummy credentials are served; the port is loopback-only.

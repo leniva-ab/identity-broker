@@ -18,7 +18,12 @@ mkdir -p "$out/certs"
 sha=$("$GO" run ./cmd/ibroker policy bundle test/e2e/testdata/policy "$out/bundle.tar.gz")
 sha=${sha#sha256:}
 
-dc() { "$COMPOSE" -p "ibroker-e2e-$variant" -f compose.yaml -f "test/e2e/compose/$variant.yaml" "$@"; }
+# The aws service sits behind the `aws` profile; only the aws variant enables it.
+dc() {
+  local profile=()
+  [ "$variant" = aws ] && profile=(--profile aws)
+  "$COMPOSE" -p "ibroker-e2e-$variant" ${profile[@]+"${profile[@]}"} -f compose.yaml -f "test/e2e/compose/$variant.yaml" "$@"
+}
 
 run_variant() {
   mkdir -p "$out/$variant"

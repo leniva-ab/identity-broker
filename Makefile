@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws
+.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -50,10 +50,15 @@ AWS_EMULATOR_PORT ?= 9297
 # credentials, no shared AWS config and the emulator's CA; it always tears the emulator down.
 # The SDK clients also get an explicit emulator endpoint, so nothing here can reach real AWS.
 test-emulators-aws:
-	@status=0; { $(COMPOSE) up -d --build --wait --wait-timeout 300 aws && mkdir -p bin && \
+	@status=0; { $(COMPOSE) --profile aws up -d --build --wait --wait-timeout 300 aws && mkdir -p bin && \
 	$(COMPOSE) cp aws:/home/emulator/.aws/emulator/$(AWS_EMULATOR_PORT)/ca.pem bin/aws-emulator-ca.pem && \
 	env -u AWS_PROFILE -u AWS_SESSION_TOKEN $$(env | cut -d= -f1 | grep '^AWS_ENDPOINT_URL' | sed 's/^/-u /') AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
 	  AWS_ACCESS_KEY_ID="$$(openssl rand -hex 10)" AWS_SECRET_ACCESS_KEY="$$(openssl rand -hex 20)" \
 	  AWS_CA_BUNDLE="$(CURDIR)/bin/aws-emulator-ca.pem" IBROKER_TEST_AWS_ENDPOINT=https://127.0.0.1:$(AWS_EMULATOR_PORT) \
 	  go test -race -tags emulator -count=1 ./internal/store/dynamodb/... ./internal/custody/awskms/... ./internal/secrets/awssm/... ./internal/audit/aws/...; } || status=$$?; \
-	$(COMPOSE) down -v; exit $$status
+	$(COMPOSE) --profile aws down -v; exit $$status
+
+# Rewrites the checksum pins in the AWS emulator Dockerfile to the current LTS/latest RPMs.
+# Upstream has no versioned URL and releases about daily, so the pin goes stale; run this to bump.
+aws-emulator-pin:
+	test/emulators/aws/pin.sh

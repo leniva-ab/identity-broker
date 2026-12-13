@@ -44,8 +44,16 @@ mise x -- make e2e                 # compose end-to-end, both variants (E2E_VARI
 ```
 
 Each target starts its containers, runs the tests and always tears the stack down. `make e2e` writes
-`bin/contract-results-compose.json`. The AWS targets only talk to the local emulator, with dummy
+`bin/contract-results-compose.json`. The AWS service sits behind the Compose profile `aws`, so the GCP
+targets never build it. The AWS targets only talk to the local emulator, with dummy
 credentials generated per run; never point them at a real AWS account.
+
+AWS publishes the emulator only as `LTS/latest` (no versioned URL, no image) and releases about
+daily, so `test/emulators/aws/Dockerfile` pins the RPM by SHA-256 per architecture and fails closed
+when upstream moves. To bump the pin, run `mise x -- make aws-emulator-pin`: it downloads both RPMs,
+prints the packaged version and rewrites the two `SHA_*` lines. Then re-run `make test-emulators-aws`
+and `make e2e`, and commit the new pins. In CI the `e2e-aws` job may fail after an upstream release
+until the pin is bumped; `e2e-gcp` does not depend on it.
 
 ### Running the broker on a laptop
 

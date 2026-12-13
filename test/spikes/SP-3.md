@@ -81,3 +81,12 @@ behind an HTTP API therefore cannot be exercised locally. What is covered instea
 runtime loop and the API Gateway HTTP API v2 event translation have in-process tests
 (`internal/server/lambda_test.go`), and the compose suite runs the same binary as a container.
 The deployed Lambda + API Gateway path stays unverified until SP-2 runs on a real AWS account.
+
+## Emulator version change (2026-12-13)
+
+The emulator is only downloadable as `LTS/latest`, so the checksum pin broke on upstream's next
+release. `make aws-emulator-pin` re-pinned it on 2026-12-13 to aws-emulator package version
+1.0.1218-1 (previously 1.0.1213.1, the version of all results above). The results above stay as
+recorded for 1.0.1213; the AWS suites (`make test-emulators-aws`, `make e2e`) were re-run on 1.0.1218-1
+and passed: contract tests for DynamoDB, KMS, Secrets Manager and audit, plus compose `TestComposeAWS`.
+The Lambda behind API Gateway probe above was not repeated.
