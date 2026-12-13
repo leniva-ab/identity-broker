@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches: ['**']
     tags-ignore: ['v*']
   pull_request:
   workflow_call:

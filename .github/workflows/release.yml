@@ -22,7 +22,6 @@ jobs:
       attestations: write
       packages: write
     env:
-      GH_TOKEN: ${{ github.token }}
       IMAGE: ghcr.io/leniva-ab/ibroker
     steps:
       - name: Validate the tag
@@ -34,6 +33,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Require the tagged commit to be on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "$GITHUB_REF_NAME is not reachable from main" >&2
+            exit 1
+          fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -42,7 +49,7 @@ jobs:
       - name: Attest binaries
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: bin/dist/ibroker_*
+          subject-path: bin/dist/*
       - name: Extract release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -54,12 +61,6 @@ jobs:
             echo "CHANGELOG.md has no section for $version" >&2
             exit 1
           fi
-      - name: Create the release
-        run: |
-          flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" bin/dist/* --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
       - name: Build and push the image
         id: image
         env:
@@ -67,13 +68,27 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx create --use
+          docker buildx create --use \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
           docker buildx build --platform linux/amd64,linux/arm64 --build-arg VERSION="$version" \
             --tag "$IMAGE:$version" --push --metadata-file "$RUNNER_TEMP/image-metadata.json" .
-          echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/image-metadata.json")" >> "$GITHUB_OUTPUT"
+          digest="$(jq -r '."containerimage.digest" // empty' "$RUNNER_TEMP/image-metadata.json")"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "image digest missing from build metadata: '$digest'" >&2
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Attest image
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/leniva-ab/ibroker
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" bin/dist/* --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
