@@ -97,8 +97,12 @@ func buildGCP(ctx context.Context, g config.GCPConfig) (Adapters, error) {
 	if g.Project == "" {
 		return Adapters{}, errors.New("gcp.project is required when cloud is gcp")
 	}
-	if os.Getenv(testOnlyGCPFakes) != "" {
+	switch os.Getenv(testOnlyGCPFakes) {
+	case "":
+	case "1":
 		return buildGCPTestOnly(ctx, g)
+	default:
+		return Adapters{}, fmt.Errorf("%s must be 1 or unset; refusing to start", testOnlyGCPFakes)
 	}
 	if g.KeyRing == "" {
 		return Adapters{}, errors.New("gcp.key_ring is required when cloud is gcp")

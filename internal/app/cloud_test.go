@@ -100,3 +100,14 @@ func TestLocalCloudWarnsAndAuditsToStderr(t *testing.T) {
 		t.Fatalf("audit line: %q", got)
 	}
 }
+
+func TestGCPTestOnlyFakesNeedExactlyOne(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_EMULATOR", "1")
+	t.Setenv("FIRESTORE_EMULATOR_HOST", "")
+	for _, v := range []string{"0", "true", "yes", "false", " 1"} {
+		t.Setenv("IBROKER_TEST_ONLY_GCP_FAKES", v)
+		if _, err := buildGCP(context.Background(), config.GCPConfig{Project: "p"}); err == nil || !strings.Contains(err.Error(), "must be 1") {
+			t.Fatalf("IBROKER_TEST_ONLY_GCP_FAKES=%q: %v", v, err)
+		}
+	}
+}
