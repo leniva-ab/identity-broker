@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Request token
         id: broker
-        uses: leniva-ab/identity-broker/action@848ff8ccaa6acbfe105e678f0ec621c2dcb3d8ce # main
+        uses: leniva-ab/identity-broker/action@a888dbfd05d661dca4717e9e3342e2a1d11ba072 # v0.1.0-alpha.1
         with:
           role: pr-author
           repositories: ${{ inputs.repository }}

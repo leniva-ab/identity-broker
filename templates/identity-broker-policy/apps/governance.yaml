@@ -1,7 +1,7 @@
 name: leniva-ab-governance
 description: ibroker governance role
 public: false
-default_permissions: { checks: write, statuses: write, contents: read, pull_requests: read, metadata: read }
+default_permissions: { checks: write, contents: read, pull_requests: read, metadata: read }
 default_events: []
 hook_attributes:
   active: false
