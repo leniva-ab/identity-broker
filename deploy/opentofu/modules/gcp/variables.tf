@@ -55,7 +55,7 @@ variable "disabled_roles" {
 }
 
 variable "image_digest" {
-  description = "Digest (sha256:...) of the broker image in ghcr.io/leniva-ab/identity-broker. Required: it exists only after a release."
+  description = "Digest (sha256:...) of the broker image in ghcr.io/leniva-ab/ibroker. Required: it exists only after a release."
   type        = string
 
   validation {
@@ -67,7 +67,7 @@ variable "image_digest" {
 variable "image_path" {
   description = "Image path on the ghcr.io proxy repository."
   type        = string
-  default     = "leniva-ab/identity-broker"
+  default     = "leniva-ab/ibroker"
 }
 
 variable "max_instance_count" {

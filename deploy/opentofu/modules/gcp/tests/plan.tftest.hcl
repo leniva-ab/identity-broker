@@ -193,6 +193,11 @@ run "cloud_run_shape" {
   }
 
   assert {
+    condition     = alltrue([for s in google_cloud_run_v2_service.service : strcontains(s.template[0].containers[0].image, "/leniva-ab/ibroker@sha256:")])
+    error_message = "the image is ghcr.io/leniva-ab/ibroker"
+  }
+
+  assert {
     condition     = google_storage_bucket.audit.retention_policy[0].is_locked == false
     error_message = "retention lock is off by default"
   }
