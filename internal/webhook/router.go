@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -125,7 +126,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rt.reject(w, r.Context(), http.StatusBadRequest, core.ReasonBadRequest, "body")
 		return
 	}
-	reg, stage := rt.verify(r, body)
+	reg, stage, outage := rt.verify(r, body)
+	if outage {
+		rt.reject(w, r.Context(), http.StatusServiceUnavailable, core.ReasonStoreUnavailable, stage)
+		return
+	}
 	if stage != "" {
 		rt.reject(w, r.Context(), http.StatusUnauthorized, core.ReasonWebhookSignatureInvalid, stage)
 		return
@@ -139,6 +144,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}()
 	d := delivery{id: r.Header.Get("X-GitHub-Delivery"), event: r.Header.Get("X-GitHub-Event"), reg: reg}
+	if reg.Status == "pending" {
+		// The App of a rotation is signed for but serves nothing until it is promoted.
+		rt.record(ctx, d, "pending", "registration", nil)
+		return
+	}
 	if d.id == "" || len(d.id) > maxDeliveryIDLen {
 		rt.record(ctx, d, "ignored", "delivery", nil)
 		return
@@ -173,30 +183,39 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // verify returns the registration the signature belongs to, or the failed stage for the audit.
-func (rt *Router) verify(r *http.Request, body []byte) (core.Registration, string) {
+// outage is true when a store or secret lookup failed for a reason other than a missing entry,
+// so the caller can retry instead of being told its signature is wrong. A pending registration
+// verifies like a live one; the caller decides what it may do.
+func (rt *Router) verify(r *http.Request, body []byte) (reg core.Registration, stage string, outage bool) {
 	appID, err := strconv.ParseInt(r.Header.Get("X-GitHub-Hook-Installation-Target-ID"), 10, 64)
 	if err != nil || appID <= 0 {
-		return core.Registration{}, "app_header"
+		return core.Registration{}, "app_header", false
 	}
 	reg, found, err := rt.d.Store.GetRegistrationByAppID(r.Context(), appID)
-	if err != nil || !found || reg.Status != "registered" {
-		return core.Registration{}, "registration"
+	if err != nil {
+		return core.Registration{}, "registration", true
+	}
+	if !found || (reg.Status != "registered" && reg.Status != "pending") {
+		return core.Registration{}, "registration", false
 	}
 	secret, err := rt.d.Secrets.Get(r.Context(), config.SecretNameForKey(reg.KeyRef))
+	if err != nil && !errors.Is(err, core.ErrNotFound) {
+		return core.Registration{}, "secret", true
+	}
 	if err != nil || len(secret) == 0 {
-		return core.Registration{}, "secret"
+		return core.Registration{}, "secret", false
 	}
 	sig := r.Header.Get("X-Hub-Signature-256")
 	got, err := hex.DecodeString(strings.TrimPrefix(sig, signaturePrefix))
 	if !strings.HasPrefix(sig, signaturePrefix) || err != nil {
-		return core.Registration{}, "signature"
+		return core.Registration{}, "signature", false
 	}
 	mac := hmac.New(sha256.New, secret)
 	mac.Write(body)
 	if !hmac.Equal(got, mac.Sum(nil)) {
-		return core.Registration{}, "signature"
+		return core.Registration{}, "signature", false
 	}
-	return reg, ""
+	return reg, "", false
 }
 
 // reject answers with the error envelope of SPEC §11.1. The stage stays in the audit record.

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -59,16 +60,18 @@ func sharedKey(t *testing.T) *rsa.PrivateKey {
 }
 
 type fx struct {
-	t      *testing.T
-	gh     *fakegh.Server
-	st     *store.Store
-	au     *memory.Audit
-	bundle *policy.Bundle
-	cfg    *config.Config
-	secret []byte
-	rt     *webhook.Router
-	svc    *exchange.Service
-	seq    int
+	t                   *testing.T
+	gh                  *fakegh.Server
+	st                  *store.Store
+	au                  *memory.Audit
+	bundle              *policy.Bundle
+	cfg                 *config.Config
+	secret              []byte
+	rt                  *webhook.Router
+	svc                 *exchange.Service
+	seq                 int
+	storeErr, secretErr error
+	secrets             *secretsmem.Secrets
 	// workDeadline is the deadline of the context the delivery work ran under.
 	workDeadline    time.Time
 	workHasDeadline bool
@@ -78,6 +81,25 @@ type fx struct {
 type ctxStore struct {
 	core.StateStore
 	f *fx
+}
+
+func (c ctxStore) GetRegistrationByAppID(ctx context.Context, appID int64) (core.Registration, bool, error) {
+	if c.f.storeErr != nil {
+		return core.Registration{}, false, c.f.storeErr
+	}
+	return c.StateStore.GetRegistrationByAppID(ctx, appID)
+}
+
+type flakySecrets struct {
+	core.SecretStore
+	f *fx
+}
+
+func (s flakySecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	if s.f.secretErr != nil {
+		return nil, s.f.secretErr
+	}
+	return s.SecretStore.Get(ctx, name)
 }
 
 func (c ctxStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
@@ -106,6 +128,7 @@ func newFx(t *testing.T) *fx {
 	f.secret = make([]byte, 24)
 	_, _ = rand.Read(f.secret)
 	secrets := secretsmem.NewSecrets()
+	f.secrets = secrets
 	ctx := context.Background()
 	for i, role := range []string{"deps-approve", "deps-merge", "pr-author", "deploy-gate", "org-admin"} {
 		appID, inst := int64(100+i), int64(9100+i)
@@ -131,7 +154,7 @@ func newFx(t *testing.T) *fx {
 	})
 	f.rt = webhook.New(webhook.Deps{
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: ctxStore{f.st, f}, Audit: f.au,
-		Secrets: secrets, SCM: scm, Minter: f.svc,
+		Secrets: flakySecrets{secrets, f}, SCM: scm, Minter: f.svc,
 	})
 	return f
 }
@@ -343,6 +366,65 @@ func TestVerifiedWorkRunsUnderADeadline(t *testing.T) {
 	}
 	if d := f.workDeadline.Sub(before); d <= 0 || d > 61*time.Second {
 		t.Fatalf("deadline in %v, want within 60s", d)
+	}
+}
+
+func TestOutagesAre503NotSignatureErrors(t *testing.T) {
+	boom := fmt.Errorf("%w: down", core.ErrUnavailable)
+	for _, c := range []struct {
+		name  string
+		setup func(*fx)
+		want  int
+		code  string
+	}{
+		{"store outage", func(f *fx) { f.storeErr = boom }, 503, "STORE_UNAVAILABLE"},
+		{"secret store outage", func(f *fx) { f.secretErr = boom }, 503, "STORE_UNAVAILABLE"},
+		{"secret missing", func(f *fx) { f.secretErr = fmt.Errorf("x: %w", core.ErrNotFound) }, 401, "WEBHOOK_SIGNATURE_INVALID"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFx(t)
+			f.addPR(nil)
+			c.setup(f)
+			w := f.send(opts{})
+			var body map[string]string
+			_ = json.Unmarshal(w.Body.Bytes(), &body)
+			if w.Code != c.want || body["reason"] != c.code || body["audit_id"] == "" {
+				t.Fatalf("%d %v", w.Code, body)
+			}
+			if n := len(f.gh.IssuedTokens()); n != 0 {
+				t.Fatalf("%d tokens minted", n)
+			}
+		})
+	}
+}
+
+func TestPendingAppIsVerifiedButNotDispatched(t *testing.T) {
+	f := newFx(t)
+	f.addPR(nil)
+	ctx := context.Background()
+	live, _, _ := f.st.GetRegistration(ctx, ownerID, "deps-approve")
+	const nextApp = int64(900)
+	pend := live
+	pend.Role, pend.AppID, pend.Status = core.PendingRole("deps-approve"), nextApp, "pending"
+	pend.KeyRef = live.KeyRef + "-next"
+	if err := f.st.PutRegistration(ctx, pend); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.secrets.Put(ctx, config.SecretNameForKey(pend.KeyRef), []byte("pending-slot-secret"))
+
+	w := f.send(opts{appID: strconv.FormatInt(nextApp, 10), secret: []byte("pending-slot-secret")})
+	if w.Code != 200 {
+		t.Fatalf("pending delivery: %d", w.Code)
+	}
+	if o, c := f.lastOutcome(); o != "pending" || c != "registration" {
+		t.Fatalf("outcome %s/%s", o, c)
+	}
+	if n := len(f.gh.IssuedTokens()); n != 0 {
+		t.Fatalf("pending App minted %d tokens", n)
+	}
+	// The live App's secret does not sign for the pending App.
+	if w := f.send(opts{appID: strconv.FormatInt(nextApp, 10)}); w.Code != 401 {
+		t.Fatalf("wrong secret for pending App: %d", w.Code)
 	}
 }
 
