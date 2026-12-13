@@ -19,7 +19,7 @@ test: action-test
 	go test -race ./...
 
 action-test:
-	node --test action/test/*.test.js
+	node --test action/test/*.test.js site/test/*.test.js
 
 e2e-inprocess:
 	go test ./test/e2e/... -run . -count=1 -json | go run ./test/e2e/cmd/results -o bin/contract-results.json

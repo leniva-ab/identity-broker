@@ -61,6 +61,8 @@ svg#stage{display:block;width:100%;min-width:780px;height:auto}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{font:600 11px var(--m);padding:3px 8px;border-radius:6px;background:var(--faint);color:var(--ink)}
 .small{font-size:13px;color:var(--muted)}
+.rchip{display:inline-block;margin-left:8px;padding:1px 9px;border-radius:999px;border:1.5px solid var(--line);color:var(--muted);font-size:12px;font-weight:600}
+.rchip.pass{border-color:var(--pass);color:var(--pass)}.rchip.fail{border-color:var(--fail);color:var(--fail)}
 .ok{color:var(--pass);font-weight:600}.bad{color:var(--fail);font-weight:600}
 .legend{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 14px;font-size:13px}
 .legend span{display:flex;align-items:center;gap:8px}
@@ -90,6 +92,7 @@ svg text{font-family:var(--f)}
   <p>Each flow shows which component talks to which, in order, and every guardrail the request passes or fails. Every diagram is drawn from the files in docs/flows, the same files the end-to-end trace check reads, so the picture cannot drift from the code.</p>
 </header>
 <div id="err" class="err" role="alert" hidden></div>
+<p id="results" class="small">No results loaded</p>
 
 <div class="bar">
   <div class="grp" id="flowtabs" role="tablist" aria-label="Flows"></div>
@@ -197,6 +200,8 @@ function curve(a, b){
   return `M${p1[0].toFixed(1)} ${p1[1].toFixed(1)} Q${c[0].toFixed(1)} ${c[1].toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
 }
 
+let RESULTS = new Map(), stepStatus = () => 'none';
+function sceneNo(i){ const st = flow().steps; let n = 0; for (let k = 0; k <= i; k++) if (st[k].scene) n++; return n; }
 function sceneStart(i){ const st = flow().steps; for (let k = i; k >= 0; k--) if (st[k].scene) return k; return 0; }
 function gateState(){
   const st = flow().steps, s0 = sceneStart(si), out = {};
@@ -381,7 +386,9 @@ function render(prog){
 
 function drawDetail(){
   const f = flow(), s = step(), d = $('detail'); d.innerHTML = '';
-  d.append(h('h2', '', `Step ${si+1} of ${f.steps.length}`));
+  const h2 = h('h2', '', `Step ${si+1} of ${f.steps.length}`), rs = stepStatus(s, RESULTS, f.id, sceneNo(si));
+  h2.append(h('span', 'rchip ' + rs, rs === 'pass' ? 'pass' : rs === 'fail' ? 'fail' : 'no result'));
+  d.append(h2);
   const sc = f.steps[sceneStart(si)].scene; if (sc) d.append(h('div', 'scene', sc));
   const who = h('div', 'who');
   if (s.gate){
@@ -492,10 +499,19 @@ async function loadTests(){
     }
   } catch (x) { /* titles are optional */ }
 }
+async function loadContractResults(){
+  const { loadResultFiles, stepStatus: ss } = await import('./results.mjs');
+  const q = new URLSearchParams(location.search).get('results');
+  const urls = q ? [q] : ['../bin/contract-results.json', '../bin/contract-results-compose.json'];
+  const { results, files } = await loadResultFiles(fetch, urls);
+  RESULTS = results; stepStatus = ss;
+  $('results').textContent = files.length ? `Results: ${files.join(', ')} (${results.size} tests)` : 'No results loaded';
+}
 async function main(){
   const [index, nodes] = await Promise.all([getJSON(BASE + 'index.json'), getJSON(BASE + 'nodes.json')]);
   FLOWS = await Promise.all(index.map(id => getJSON(BASE + id + '.json')));
   await loadTests();
+  await loadContractResults().catch(() => {});
   for (const n of nodes){
     if (!LAYOUT[n.id]) throw new Error(`nodes.json: node ${n.id} has no layout in the player.`);
     NODES[n.id] = {...LAYOUT[n.id], cat:n.category, badge:n.badge, name:n.name, sub:n.sub};

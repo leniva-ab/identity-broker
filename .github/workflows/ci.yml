@@ -36,6 +36,11 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
       - run: make test flows e2e-inprocess
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: contract-results
+          path: bin/contract-results.json
+          if-no-files-found: error
 
   e2e-gcp:
     name: e2e-gcp
