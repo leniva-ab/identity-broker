@@ -18,10 +18,14 @@ type KeyCustody interface {
 type StateStore interface {
 	// Reserve returns false when a live entry exists; expired entries are replaceable.
 	Reserve(ctx context.Context, kind, key string, expiresAt time.Time) (bool, error)
+	// Release drops a live Reserve entry so the key can be reserved again; a missing entry is not an error.
+	Release(ctx context.Context, kind, key string) error
 	// PutRegistration overwrites by (OwnerID, Role). An App ID belongs to exactly one
 	// (OwnerID, Role): it errors when r.AppID is registered under another key. Re-putting
 	// the same key with a new AppID (rotation) replaces it and frees the old App ID.
 	PutRegistration(ctx context.Context, r Registration) error
+	// DeleteRegistration removes the registration and frees its App ID; a missing one is not an error.
+	DeleteRegistration(ctx context.Context, ownerID int64, role string) error
 	GetRegistration(ctx context.Context, ownerID int64, role string) (Registration, bool, error)
 	GetRegistrationByAppID(ctx context.Context, appID int64) (Registration, bool, error)
 	PutOnboardingState(ctx context.Context, s OnboardingState) error

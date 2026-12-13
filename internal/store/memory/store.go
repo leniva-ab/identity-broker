@@ -55,6 +55,24 @@ func (s *Store) Reserve(_ context.Context, kind, key string, expiresAt time.Time
 	return true, nil
 }
 
+func (s *Store) Release(_ context.Context, kind, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reserved, reserveKey{kind, key})
+	return nil
+}
+
+func (s *Store) DeleteRegistration(_ context.Context, ownerID int64, role string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := regKey{ownerID, role}
+	if old, ok := s.regs[k]; ok {
+		delete(s.byApp, old.AppID)
+		delete(s.regs, k)
+	}
+	return nil
+}
+
 func (s *Store) PutRegistration(_ context.Context, r core.Registration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

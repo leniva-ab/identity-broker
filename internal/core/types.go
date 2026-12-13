@@ -41,6 +41,13 @@ type TokenResult struct {
 	AuditID      string
 }
 
+// NextRoleSuffix marks the role key of a pending registration: the App a rotation created,
+// which serves nothing until an admin promotes it.
+const NextRoleSuffix = "@next"
+
+// PendingRole is the role key under which a rotation stores the new App's registration.
+func PendingRole(role string) string { return role + NextRoleSuffix }
+
 type Registration struct {
 	OwnerID  int64
 	Role     string
@@ -48,7 +55,7 @@ type Registration struct {
 	ClientID string
 	Slug     string
 	KeyRef   string
-	Status   string // "registered" | "IMPORT_FAILED"
+	Status   string // "registered" | "pending" | "IMPORT_FAILED"
 }
 
 type OnboardingState struct {

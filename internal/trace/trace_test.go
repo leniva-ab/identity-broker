@@ -35,6 +35,8 @@ type fakeStore struct{ err error }
 func (f fakeStore) Reserve(context.Context, string, string, time.Time) (bool, error) {
 	return false, f.err
 }
+func (f fakeStore) Release(context.Context, string, string) error            { return f.err }
+func (f fakeStore) DeleteRegistration(context.Context, int64, string) error  { return f.err }
 func (f fakeStore) PutRegistration(context.Context, core.Registration) error { return f.err }
 func (f fakeStore) GetRegistration(context.Context, int64, string) (core.Registration, bool, error) {
 	return core.Registration{}, false, f.err

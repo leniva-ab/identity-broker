@@ -138,6 +138,47 @@ func (s *Store) Reserve(ctx context.Context, kind, key string, expiresAt time.Ti
 	return won, nil
 }
 
+// Release deletes the reservation of (kind, key).
+func (s *Store) Release(ctx context.Context, kind, key string) error {
+	if kind == "" || strings.Contains(kind, "/") {
+		return fmt.Errorf("invalid reserve kind %q", kind)
+	}
+	if _, err := s.coll(kind).Doc(docID(key)).Delete(ctx); err != nil && !gcpx.Is(err, codes.NotFound) {
+		return gcpx.Wrap("firestore release", err)
+	}
+	return nil
+}
+
+// DeleteRegistration removes the registration and its App ID index entry in one transaction.
+func (s *Store) DeleteRegistration(ctx context.Context, ownerID int64, role string) error {
+	id, err := regID(ownerID, role)
+	if err != nil {
+		return err
+	}
+	regRef := s.coll(colRegs).Doc(id)
+	err = s.tx(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(regRef)
+		if gcpx.Is(err, codes.NotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var old registrationDoc
+		if err := snap.DataTo(&old); err != nil {
+			return err
+		}
+		if err := tx.Delete(s.coll(colAppIDs).Doc(strconv.FormatInt(old.AppID, 10))); err != nil {
+			return err
+		}
+		return tx.Delete(regRef)
+	})
+	if err != nil {
+		return gcpx.Wrap("firestore delete registration", err)
+	}
+	return nil
+}
+
 func (s *Store) PutRegistration(ctx context.Context, r core.Registration) error {
 	id, err := regID(r.OwnerID, r.Role)
 	if err != nil {

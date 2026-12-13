@@ -203,6 +203,61 @@ func RunStateStore(t *testing.T, newStore func(t *testing.T) (core.StateStore, *
 		}
 	})
 
+	t.Run("delete registration frees the app id", func(t *testing.T) {
+		s, _ := newStore(t)
+		if err := s.DeleteRegistration(ctx, 1, "missing"); err != nil {
+			t.Fatalf("delete of a missing registration: %v", err)
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a@next", AppID: 30, Status: "pending"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 31, Status: "registered"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteRegistration(ctx, 1, "a@next"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := s.GetRegistration(ctx, 1, "a@next"); ok {
+			t.Fatal("deleted registration is still found")
+		}
+		if _, ok, _ := s.GetRegistrationByAppID(ctx, 30); ok {
+			t.Fatal("deleted registration is still found by App ID")
+		}
+		if got, ok, _ := s.GetRegistration(ctx, 1, "a"); !ok || got.AppID != 31 {
+			t.Fatalf("delete touched another registration: %+v ok=%v", got, ok)
+		}
+		// The freed App ID can take the live registration, as a promotion needs.
+		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "a", AppID: 30, Status: "registered"}); err != nil {
+			t.Fatalf("reuse of a freed App ID: %v", err)
+		}
+		if got, ok, _ := s.GetRegistrationByAppID(ctx, 30); !ok || got.Role != "a" {
+			t.Fatalf("app id 30: %+v ok=%v", got, ok)
+		}
+		if _, ok, _ := s.GetRegistrationByAppID(ctx, 31); ok {
+			t.Fatal("replaced App ID is still found")
+		}
+	})
+
+	t.Run("release makes a key reservable again", func(t *testing.T) {
+		s, clk := newStore(t)
+		exp := baseTime(clk).Add(time.Hour)
+		if err := s.Release(ctx, "slot", "k"); err != nil {
+			t.Fatalf("release of a missing entry: %v", err)
+		}
+		if ok, err := s.Reserve(ctx, "slot", "k", exp); err != nil || !ok {
+			t.Fatalf("reserve: ok=%v err=%v", ok, err)
+		}
+		if ok, _ := s.Reserve(ctx, "slot", "k", exp); ok {
+			t.Fatal("second reserve must lose")
+		}
+		if err := s.Release(ctx, "slot", "k"); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.Reserve(ctx, "slot", "k", exp); err != nil || !ok {
+			t.Fatalf("reserve after release: ok=%v err=%v", ok, err)
+		}
+	})
+
 	t.Run("registration result is a copy", func(t *testing.T) {
 		s, _ := newStore(t)
 		if err := s.PutRegistration(ctx, core.Registration{OwnerID: 1, Role: "r", AppID: 5, Slug: "orig"}); err != nil {

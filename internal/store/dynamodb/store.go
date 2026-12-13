@@ -148,6 +148,20 @@ func (s *Store) Reserve(ctx context.Context, kind, key string, expiresAt time.Ti
 	return true, nil
 }
 
+// Release deletes the reservation of (kind, key).
+func (s *Store) Release(ctx context.Context, kind, key string) error {
+	if !validPart(kind) {
+		return fmt.Errorf("invalid reserve kind %q", kind)
+	}
+	_, err := s.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: &s.table, Key: pk(s.prefix + kind + "#" + keyPart(key)),
+	})
+	if err != nil {
+		return awsx.Wrap("dynamodb release", err)
+	}
+	return nil
+}
+
 func regItem(r core.Registration, id string) attrs {
 	return attrs{
 		"pk": str(id), "owner_id": num(r.OwnerID), "role": str(r.Role), "app_id": num(r.AppID),
@@ -239,6 +253,58 @@ func (s *Store) putRegistrationOnce(ctx context.Context, r core.Registration, id
 			}
 			return errRetry
 		case "TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded":
+			return errRetry
+		}
+	}
+	return err
+}
+
+// DeleteRegistration removes the registration and its App ID index item in one transaction.
+func (s *Store) DeleteRegistration(ctx context.Context, ownerID int64, role string) error {
+	id, err := s.regPK(ownerID, role)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		err = s.deleteRegistrationOnce(ctx, id)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errRetry) {
+			return awsx.Wrap("dynamodb delete registration", err)
+		}
+	}
+	return awsx.Wrap("dynamodb delete registration", fmt.Errorf("gave up after %d conflicting attempts: %w", maxAttempts, core.ErrUnavailable))
+}
+
+func (s *Store) deleteRegistrationOnce(ctx context.Context, id string) error {
+	item, err := s.get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if len(item) == 0 {
+		return nil
+	}
+	app := getN(item, "app_id")
+	_, err = s.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Delete: &types.Delete{
+			TableName: &s.table, Key: pk(id),
+			ConditionExpression:       aws.String("app_id = :app"),
+			ExpressionAttributeValues: attrs{":app": num(app)},
+		}},
+		{Delete: &types.Delete{
+			TableName: &s.table, Key: pk(s.prefix + appPK(app)),
+			ConditionExpression:       aws.String("attribute_not_exists(pk) OR reg = :reg"),
+			ExpressionAttributeValues: attrs{":reg": str(id)},
+		}},
+	}})
+	var tc *types.TransactionCanceledException
+	if !errors.As(err, &tc) {
+		return err
+	}
+	for _, reason := range tc.CancellationReasons {
+		switch aws.ToString(reason.Code) {
+		case "ConditionalCheckFailed", "TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded":
 			return errRetry
 		}
 	}

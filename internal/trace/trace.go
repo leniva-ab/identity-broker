@@ -66,11 +66,13 @@ var Keys = []string{
 	"secrets.get",
 	"secrets.put",
 	"store.consume_state",
+	"store.delete_registration",
 	"store.get_registration",
 	"store.get_registration_by_app",
 	"store.peek_state",
 	"store.put_registration",
 	"store.put_state",
+	"store.release",
 	"store.reserve",
 }
 
@@ -129,6 +131,16 @@ func WrapStore(in core.StateStore, r *Recorder) core.StateStore { return store{i
 func (w store) Reserve(ctx context.Context, kind, key string, expiresAt time.Time) (bool, error) {
 	w.r.add("store", "store.reserve")
 	return w.in.Reserve(ctx, kind, key, expiresAt)
+}
+
+func (w store) Release(ctx context.Context, kind, key string) error {
+	w.r.add("store", "store.release")
+	return w.in.Release(ctx, kind, key)
+}
+
+func (w store) DeleteRegistration(ctx context.Context, ownerID int64, role string) error {
+	w.r.add("store", "store.delete_registration")
+	return w.in.DeleteRegistration(ctx, ownerID, role)
 }
 
 func (w store) PutRegistration(ctx context.Context, reg core.Registration) error {
