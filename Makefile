@@ -3,10 +3,26 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: build lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
+.PHONY: build release-build release-test lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
+
+# VERSION is the semver without the tag's v. Asset names are ibroker_<VERSION>_<os>_<arch>.
+DIST ?= bin/dist
+RELEASE_TARGETS := linux_amd64 linux_arm64 darwin_amd64 darwin_arm64
+
+release-build:
+	mkdir -p "$(DIST)"
+	find "$(DIST)" -maxdepth 1 -type f -delete
+	@for t in $(RELEASE_TARGETS); do \
+	  CGO_ENABLED=0 GOOS=$${t%_*} GOARCH=$${t#*_} go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" \
+	    -o "$(DIST)/ibroker_$(VERSION)_$$t" ./cmd/ibroker || exit 1; \
+	done
+	cd "$(DIST)" && { if command -v sha256sum >/dev/null; then sha256sum ibroker_*; else shasum -a 256 ibroker_*; fi; } > SHA256SUMS
+
+release-test:
+	test/release/release_build_test.sh
 
 lint:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
@@ -16,7 +32,7 @@ lint:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml templates/identity-broker-policy/.github/workflows/*.yml
 
-test: action-test
+test: action-test release-test
 	go test -race ./...
 
 action-test:
