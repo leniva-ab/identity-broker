@@ -29,12 +29,12 @@ func TestTemplateLoadsAndCasesPass(t *testing.T) {
 var (
 	usesLine = regexp.MustCompile(`^\s*(?:-\s+)?uses:\s*(\S+)(.*)$`)
 	pinned   = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
-	verNote  = regexp.MustCompile(`^\s*#\s*v\d`)
+	verNote  = regexp.MustCompile(`^\s*#\s*(v\d|main$)`)
 )
 
 func TestTemplateWorkflowsPinned(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(templateDir, ".github", "workflows", "*.yml"))
-	if err != nil || len(files) != 3 {
+	if err != nil || len(files) != 4 {
 		t.Fatalf("workflows: %v %v", files, err)
 	}
 	for _, f := range files {

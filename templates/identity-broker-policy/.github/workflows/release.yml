@@ -8,6 +8,7 @@ permissions: {}
 
 jobs:
   bundle:
+    if: ${{ vars.IBROKER_RELEASE_ENABLED != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

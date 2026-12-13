@@ -1,0 +1,77 @@
+name: pr-author
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Target repository name (without owner); files come from sync/<repository>/
+        type: string
+        required: true
+      title:
+        description: Pull request title
+        type: string
+        required: true
+      body:
+        description: Pull request body
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  pr-author:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Request token
+        id: broker
+        uses: leniva-ab/identity-broker/action@848ff8ccaa6acbfe105e678f0ec621c2dcb3d8ce # main
+        with:
+          role: pr-author
+          repositories: ${{ inputs.repository }}
+      - name: Open pull request
+        env:
+          TOKEN: ${{ steps.broker.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ inputs.repository }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+          BRANCH: ibroker/pr-author/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$REPO" in
+            ''|*[!A-Za-z0-9._-]*|.|..) echo "::error::invalid repository name"; exit 1 ;;
+          esac
+          src="$GITHUB_WORKSPACE/sync/$REPO"
+          if [ ! -d "$src" ]; then
+            echo "::error::sync/$REPO/ is missing in the policy repository"
+            exit 1
+          fi
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 --wrap=0)"
+          echo "::add-mask::$auth"
+          export GH_TOKEN="$TOKEN"
+          base="$(gh api "repos/$OWNER/$REPO" --jq .default_branch)"
+          url="https://github.com/$OWNER/$REPO.git"
+          work="$RUNNER_TEMP/target"
+          git init --quiet "$work"
+          cd "$work"
+          git -c "http.extraheader=Authorization: basic $auth" fetch --quiet --depth=1 "$url" "$base"
+          git checkout --quiet -b "$BRANCH" FETCH_HEAD
+          cp -R "$src/." .
+          git add --all
+          if git diff --cached --quiet; then
+            echo "::error::sync/$REPO/ matches $base, nothing to propose"
+            exit 1
+          fi
+          git -c user.name="ibroker pr-author" -c user.email="noreply@users.noreply.github.com" \
+            commit --quiet --signoff --message "$TITLE"
+          git -c "http.extraheader=Authorization: basic $auth" push --quiet "$url" "$BRANCH"
+          gh pr create --repo "$OWNER/$REPO" --base "$base" --head "$BRANCH" \
+            --title "$TITLE" --body "$BODY"

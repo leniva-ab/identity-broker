@@ -12,6 +12,7 @@ Template for an owner's private policy repository for `ibroker`. Copy it into
 - `.github/workflows/release.yml`: on push to `main`, builds, attests and releases
   `policy-bundle-<sha>.tar.gz`.
 - `.github/workflows/onboard.yml`: asks the broker for a one-time App creation URL.
+- `.github/workflows/pr-author.yml`: opens a PR in a target repository from `sync/<repository>/`.
 
 ## Placeholders to replace
 
@@ -28,7 +29,7 @@ All numeric IDs are placeholders that load but match nothing real.
 | `policies/pr-author.yaml`, `policies/deploy-gate.yaml` target `platform-app` | `2000002` | ID of each target repository |
 | `policies/reporter.yaml` target `platform-manifest` | `2000004` | ID of `platform-manifest` |
 | `tests/**` `repository_id` | `3000001` and others | IDs used by your cases |
-| `CODEOWNERS` | `@leniva-ab/platform-admins` | Your admin team |
+| `CODEOWNERS` | `@leniva-ab/platform-admins` | Your admin team or user |
 
 Look IDs up with `gh api`:
 
@@ -45,7 +46,21 @@ Set these in the policy repository:
   The workflows download `ibroker_<version without v>_linux_amd64`.
 - `IBROKER_SHA256`: SHA-256 of that binary. The workflows fail when it is missing or differs.
 - `IBROKER_AUDIENCE`, `IBROKER_ONBOARDING_URL`: audience and base URL of the onboarding service.
+- `IBROKER_RELEASE_ENABLED`: set to `false` to skip the `release.yml` job, for example where
+  artifact attestation is unavailable. Unset or any other value runs it.
+- `IBROKER_URL`: broker base URL, used by the `pr-author.yml` token step.
 - Environment `onboarding`: required reviewers (on a free personal account the owner as the only actor) and deployment branches restricted to `main`.
+
+## pr-author workflow
+
+Run `pr-author.yml` by hand on `main` with these inputs:
+
+- `repository`: target repository name, without the owner. Its files must be in `sync/<repository>/`;
+  the run fails when that directory is missing or equals the target's default branch.
+- `title`, `body`: pull request title and body.
+
+It gets a `pr-author` token scoped to that repository, copies `sync/<repository>/` onto a fresh
+checkout of the default branch, pushes branch `ibroker/pr-author/<run id>` and opens the PR.
 
 ## Rules worth knowing
 
