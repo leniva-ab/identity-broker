@@ -163,6 +163,12 @@ func TestLoadRejects(t *testing.T) {
 		{"webhook active on reader", func(t *testing.T, d string) {
 			edit(t, d, "apps/reader.yaml", "active: false", "active: true")
 		}, "webhook"},
+		{"default event GitHub always delivers", func(t *testing.T, d string) {
+			edit(t, d, "apps/org-admin.yaml", "default_events: [repository_ruleset]", "default_events: [repository_ruleset, installation_repositories]")
+		}, "installation_repositories"},
+		{"installation as default event", func(t *testing.T, d string) {
+			edit(t, d, "apps/org-admin.yaml", "default_events: [repository_ruleset]", "default_events: [installation]")
+		}, "installation"},
 		{"missing manifest", func(t *testing.T, d string) {
 			if err := os.Remove(filepath.Join(d, "apps/reporter.yaml")); err != nil {
 				t.Fatal(err)

@@ -296,6 +296,12 @@ func validateManifest(role string, m Manifest) error {
 	if m.HookAttributes != nil && m.HookAttributes.Active && !webhookRoles[role] {
 		return fmt.Errorf("webhook must not be active for role %s", role)
 	}
+	for _, e := range m.DefaultEvents {
+		// GitHub delivers these to every App and rejects a manifest that subscribes to them.
+		if e == "installation" || e == "installation_repositories" {
+			return fmt.Errorf("default_events must not list %s: GitHub always delivers it", e)
+		}
+	}
 	return nil
 }
 

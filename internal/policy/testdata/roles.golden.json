@@ -59,8 +59,7 @@
         "workflows": "write"
       },
       "events": [
-        "repository_ruleset",
-        "installation_repositories"
+        "repository_ruleset"
       ]
     },
     {
