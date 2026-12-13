@@ -9,6 +9,7 @@ Gives CI jobs short-lived, narrowly scoped GitHub App tokens in exchange for the
 1. [docs/SPEC.md](docs/SPEC.md): purpose, requirements, tests, milestones.
 2. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): components, sequences, cloud mapping.
 3. [docs/SECURITY.md](docs/SECURITY.md): credentials, trust boundaries, threats.
+4. [docs/CONFIG.md](docs/CONFIG.md): every config key and environment variable.
 
 ## Build, test and run locally
 
@@ -69,3 +70,7 @@ python3 -m http.server
 ```
 
 See [site/README.md](site/README.md).
+
+## Known limits
+
+- The test fakes (`IBROKER_TEST_ONLY_GCP_FAKES`, the in-memory custody of `cloud: local`) are compiled into the production image; they are refused at run time unless explicitly enabled. A build tag that leaves them out is not done yet.

@@ -101,7 +101,7 @@ No broker identity can export, disable or destroy keys. OpenTofu creates key rin
 identity-broker/
   docs/                 # OKF bundle: index, SPEC, ARCHITECTURE, SECURITY, flows/*.json
   site/                 # flow player
-  cmd/ibroker/          # one binary: ibroker serve (IBROKER_MODE=exchange|onboarding, Cloud Run and Lambda shims), ibroker policy validate|test|explain|bundle
+  cmd/ibroker/          # one binary: ibroker serve (IBROKER_MODE=exchange|onboarding (combined on the local cloud), Cloud Run and Lambda shims), ibroker policy validate|test|explain|bundle
   internal/{core,policy,identity/github,scm/github,custody/{gcpkms,awskms,fake},store/{firestore,dynamodb,memory},audit/{gcp,aws,memory}}/
   internal/contracttest/
   test/{e2e,fakes/{oidc,github}}/

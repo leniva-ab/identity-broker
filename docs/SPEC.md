@@ -93,7 +93,7 @@ The broker MUST, in order, and deny on the first failure:
 4. Reserve `jti` for this role with a conditional write. Expiry is checked at read time; store TTL is only garbage collection.
 5. Find a rule in the role's policy whose matchers all match (§5.2). Protected ref is a matcher; failing it gives `NO_MATCHING_RULE` with the failed matcher in audit.
 6. Check every requested repository is in the rule's targets and belongs to the caller's owner, and every requested permission is within the rule and the App's manifest.
-7. Resolve the installation (cached 15 minutes), build the App JWT (`iat` now − 60 s, `exp` now + 9 min, `iss` App ID), sign its digest in KMS, and mint a token for those repository IDs and permissions.
+7. Resolve the installation (cached 15 minutes per owner, role and App ID; a requested repository missing from the cached list refreshes it once, at most once per 30 s per key, before the request is denied), build the App JWT (`iat` now − 60 s, `exp` now + 9 min, `iss` App ID), sign its digest in KMS, and mint a token for those repository IDs and permissions.
 8. Write the audit record. If it cannot be written, revoke the token and return `503 AUDIT_UNAVAILABLE`.
 9. Return the token.
 
@@ -204,7 +204,7 @@ Every rule has at least one allow and one deny case (claims plus request, expect
 
 Webhook roles run inside the broker, so writers of a target repository cannot influence them, and they cost no Actions minutes. No role uses `schedule`.
 
-**No self-approval.** The broker never approves a PR authored by any App of the same owner's roles. Only PRs whose author is the Dependabot or Renovate App (by App ID) are auto-approved (§7A). Checks for other authors may come later.
+**No self-approval.** The broker never approves a PR authored by any App of the same owner's roles. Only PRs whose author is the Dependabot or Renovate bot (by bot user ID, `deps_author_user_ids`) are auto-approved (§7A). Checks for other authors may come later.
 
 The required status check for PR policy names the `governance` App as its expected source, so a check posted by any other actor does not satisfy it.
 
@@ -215,7 +215,7 @@ Adding a role needs no Go code: add manifest, rules and tests, release the bundl
 The anchor is deployment config, not policy: owner ID, policy repository ID, onboarding workflow ref, and either an environment with required reviewers or, where the plan has none (free personal accounts), `actor_id` equal to the owner ID.
 
 1. An owner admin runs `onboard.yml` in the policy repository. It calls `POST /v1/apps/onboarding` with its OIDC token and the role.
-2. The broker, in onboarding mode, checks the anchor, checks the (owner, role) key exists and is empty (GCP: no enabled version; AWS: `PendingImport`), saves a single-use `state` (10 minutes) and returns a one-time URL. A registered role returns `409 ALREADY_ONBOARDED` unless `rotate: true`.
+2. The broker, in onboarding mode, checks the anchor, checks the (owner, role) key exists and is empty (GCP: no enabled version; AWS: `PendingImport`), saves a single-use `state` (10 minutes) and returns a one-time URL. A registered role returns `409 ALREADY_ONBOARDED` unless `rotate: true`. A role name outside §6 and a `jti` over 256 bytes are refused before the replay store is touched.
 3. The admin opens the URL. The page posts the bundle's manifest to `https://github.com/organizations/<login>/settings/apps/new`, or `https://github.com/settings/apps/new` for a personal account.
 4. GitHub redirects to `/v1/apps/callback?code&state`. The broker consumes `state` atomically and calls `POST /app-manifests/{code}/conversions`.
 5. Before any import, it checks the response's `owner.id` equals the anchor owner and the App's permissions and events equal the manifest. On mismatch it discards everything and returns 400. This stops a leaked URL being used to import a key for someone else's App.
@@ -227,7 +227,9 @@ The anchor is deployment config, not policy: owner ID, policy repository ID, onb
 
 GitHub allows up to 25 keys per App and no expiry, but new keys can only be generated in the web UI, which hands the key file to a person. Keys in KMS cannot be exported, so the realistic risks are misuse of the broker's cloud identity or a leak on GitHub's side, not key theft.
 
-- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key. The key is imported into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. org-config moves ruleset bypass entries to the new App ID from the App registry; an admin installs the new App on the same repositories (one click; no install API exists for org-owned Apps); then the old App is deleted and its key scheduled for destruction.
+- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key. The key is imported into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. The base slot's App is named `<login>-<role>` and the alternate slot's `<login>-<role>-2`, because GitHub App names are unique across all accounts (SP-17).
+- **Pending until promoted.** The rotation callback stores the new App as a pending registration under the role key `<role>@next` with status `pending`. The live registration is untouched, so exchanges and webhooks keep using the old App. The webhook router verifies deliveries of a pending App with its per-slot secret but only audits them as `pending`; it dispatches nothing.
+- **Promote.** After an admin installs the new App on the same repositories (one click; no install API exists for org-owned Apps), `POST /v1/apps/onboarding` with `{"role": "...", "promote": true}` (same anchor checks as a start; `rotate` and `promote` together are `BAD_REQUEST`) checks that the pending registration exists and that the pending App has an installation for the owner (listed with the pending App's own JWT). If either is missing it returns `400 BAD_REQUEST` with the matcher `pending` or `installation` in the audit record. Otherwise it makes the pending values the live registration (status `registered`), deletes the `@next` entry and audits the promotion. The old App's slot stays enabled until OpenTofu recreates it, so a second rotation is refused (`409`) until then. org-config moves ruleset bypass entries to the new App ID from the App registry; then the old App is deleted and its key scheduled for destruction.
 - **When:** on suspected compromise, when broker operators change, and yearly.
 - **Emergency first:** suspend the App installation in GitHub (immediate), then rotate.
 - **Same-App key rotation** (admin generates a key in the UI; a local tool wraps it with the KMS import key and deletes the file) is a documented last resort only, because a laptop briefly holds the key.
@@ -238,9 +240,9 @@ The `deps-approve` App subscribes to `pull_request` events. GitHub sends them to
 
 1. Verify `X-Hub-Signature-256` with the App's webhook secret. Reject on mismatch.
 2. Deduplicate by `X-GitHub-Delivery` with a conditional write; a repeat is acknowledged and ignored.
-3. Treat the payload only as a hint. For `opened`, `reopened` and `synchronize`, re-read the PR through the API and require all of: the author is the Dependabot or Renovate App (by App ID), the head branch is unchanged since the event, the PR changes only dependency manifests and lock files (only modified files; added, removed or renamed files are refused), every commit is GitHub-verified and authored by the bot (committer the bot or `web-flow`), lock-file changes are bound to the bumped packages (a lock entry that is not a bumped package is refused), and every bumped package moves by patch or minor only (parsed from the PR's file diff, not its title; npm `0.0.x` versions are never auto-approved). The repository must be in a `deps` rule's targets in the owner's bundle.
+3. Treat the payload only as a hint. For `opened`, `reopened` and `synchronize`, re-read the PR through the API and require all of: the author is the Dependabot or Renovate bot (by bot user ID, `deps_author_user_ids`), the head branch is unchanged since the event, the PR changes only dependency manifests and lock files (only modified files; added, removed or renamed files are refused), every commit is GitHub-verified and authored by the bot (committer the bot or `web-flow`), lock-file changes are bound to the bumped packages (a lock entry that is not a bumped package is refused), and every bumped package moves by patch or minor only (parsed from the PR's file diff, not its title; npm `0.0.x` versions are never auto-approved). The repository must be in a `deps` rule's targets in the owner's bundle.
 4. Approve the PR as `deps-approve`.
-5. Enable auto-merge as `deps-merge` (GitHub merges once required checks and reviews pass; nothing waits or polls).
+5. Enable auto-merge as `deps-merge` with `expectedHeadOid` set to the approved head, after re-reading the PR head once more following the commit and file reads; if the head moved, nothing is approved (GitHub merges once required checks and reviews pass; nothing waits or polls).
 6. Write the audit record. Any failed check, unknown state or API error means no action, an audit record, and a 200 to GitHub (GitHub does not retry on 200; the next push event re-evaluates).
 
 The webhook secret is the one secret the design stores at rest, in Secret Manager (GCP) or Secrets Manager (AWS), readable only by the exchange identity. It is low value: a forged event can only make the broker re-check a PR through the API, because the payload is never trusted. KMS HMAC keys are not used because their message size limits (4 KiB on AWS) are smaller than webhook bodies.
@@ -276,7 +278,7 @@ Four layers. Each one alone is bypassable; together they are not.
 1. **GitHub environment** (org-config): deployment branches and tags limited to protected refs; required reviewers with self-review prevented; administrators cannot bypass.
 2. **Cloud trust:** deploy jobs authenticate with the cloud's own GitHub OIDC trust (GCP Workload Identity Federation, AWS `AssumeRoleWithWebIdentity`), conditioned on `repository_id`, `environment` and `job_workflow_ref` of a central reusable deploy workflow in `shared-workflows`; sessions of at most one hour. The broker is not in this path.
 3. **Attested artifacts only:** artifacts carry GitHub artifact attestations from a protected ref; the cloud refuses anything else (GCP Binary Authorization; AWS Lambda code signing or a Kubernetes admission policy).
-4. **Broker gate** (`deploy-gate`, custom deployment protection rule): on `deployment_protection_rule` events the broker verifies the signature, deduplicates, then checks through the API that the deployment is for a branch (tag deployments are rejected in v1) whose head equals the deployed SHA, that the branch is protected, all check runs on the commit succeeded (the requesting run's own check suite is ignored), the environment's rule in the bundle matches, and no change freeze from the bundle is active. It answers `approved` or `rejected` with a reason through the deployment protection rule API. Unknown state means `rejected`.
+4. **Broker gate** (`deploy-gate`, custom deployment protection rule): on `deployment_protection_rule` events the broker verifies the signature, deduplicates, then checks through the API that the deployment is for a branch (tag deployments are rejected in v1) whose head equals the deployed SHA, that the branch is protected, all check runs on the commit succeeded (a check run of the requesting run's own suite that is not yet completed is ignored; a completed one that did not succeed rejects), the environment's rule in the bundle matches, and no change freeze from the bundle is active. It answers `approved` or `rejected` with a reason through the deployment protection rule API. Unknown state means `rejected`.
 
 ### 9.1 Plan capabilities
 
@@ -300,6 +302,7 @@ The broker never treats a missing capability as a pass: write roles deny when th
 |---|---|
 | `tofu apply` / `terraform apply` | Second apply plans zero changes |
 | Onboarding a registered role | `409 ALREADY_ONBOARDED` unless `rotate: true` |
+| Promoting with nothing pending | `400 BAD_REQUEST` |
 | Callback with a consumed `state` | 400, no conversion, no import |
 | Token exchange | Single use per `jti` and role; the action fetches a fresh OIDC token to retry |
 | Webhook delivery | Deduplicated by `X-GitHub-Delivery`; approving an approved PR or enabling auto-merge twice is harmless |
@@ -340,7 +343,7 @@ Every broker error carries `reason` and `audit_id`, never internal detail. Platf
 
 ### 11.2 Endpoints
 
-Exchange mode: `POST /v1/tokens`, `POST /v1/webhooks/github`, `GET /healthz`. Onboarding mode: `POST /v1/apps/onboarding`, `GET /v1/apps/onboarding/{state}`, `GET /v1/apps/callback`, `GET /healthz`. `/healthz` returns version and bundle hashes. Nothing else.
+Exchange mode: `POST /v1/tokens`, `POST /v1/webhooks/github`, `GET /healthz`. Onboarding mode: `POST /v1/apps/onboarding` (start, rotate or promote), `GET /v1/apps/onboarding/{state}`, `GET /v1/apps/callback`, `GET /healthz`. Combined mode (`mode: combined`, only with `cloud: local`) serves both route sets from one process and one set of adapters, for a broker on a laptop (§17.4). `/healthz` returns version and bundle hashes. Nothing else.
 
 ### 11.3 Consumer action
 
@@ -487,22 +490,23 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | SP-14 | A repository created with an installation token of an App installed on selected repositories is added to that installation |
 | SP-15 | A repository writer cannot create a GitHub-verified commit authored or committed as the Dependabot or Renovate bot, or as `web-flow`, on the bot branch. Until this is confirmed, `deps-approve` is not enabled on real repositories |
 | SP-16 | The rules/branches and branches endpoints work with `metadata: read` for Apps; whether the requesting Actions deploy job creates a waiting check run on the deployed SHA; the deployment ref format for Actions tag deployments |
+| SP-17 | The manifest flow accepts the names `<login>-<role>` and `<login>-<role>-2`, and two Apps of one owner coexist during a rotation |
 
 ### 17.4 Verification phases
 
 | Phase | Needs | Covers |
 |---|---|---|
 | 1. Local | Docker | M1–M8 on fakes and emulators: unit, contract, policy, local end-to-end, trace check, A-01..A-33 except A-22 |
-| 2. Real GitHub, no cloud | Public `leniva-ab` test repositories, throwaway test Apps | SP-4..SP-16; broker on the laptop with the fake signer; webhooks through a tunnel (smee.io) |
+| 2. Real GitHub, no cloud | Public `leniva-ab` test repositories, throwaway test Apps | SP-4..SP-17; broker on the laptop with `cloud: local` (`IBROKER_ALLOW_LOCAL=1`, `mode: combined`, fake signer); webhooks through a tunnel (smee.io) |
 | 3. Real GCP | Owner-created dev project with billing and budget | SP-1, dev deploy, real end-to-end, A-22 |
 
-v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-3 against `aws/aws-emulator`). A real AWS account is tried within v1, never the owner's work account. The machine's AWS CLI login is never used.
+v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-3 against `aws/aws-emulator`): the AWS adapters (KMS, DynamoDB, Secrets Manager, CloudWatch Logs) are emulator-verified; Lambda/API Gateway hosting is not (SP-2). A real AWS account is tried within v1, never the owner's work account. The machine's AWS CLI login is never used.
 
 ## 18. Milestones
 
 | Milestone | Content | Exit |
 |---|---|---|
-| M0 | Spikes SP-1..SP-16 | Answers recorded here |
+| M0 | Spikes SP-1..SP-17 | Answers recorded here |
 | M1 | Domain, OIDC verifier, policy engine with tests and `explain`, fakes | Unit tests; A-01..A-10, A-16, A-17, A-20 in process |
 | M2 | GitHub SCM adapter on the fake | A-14, A-18 |
 | M3 | GCP adapters, Cloud Run | Contract tests on emulators |
