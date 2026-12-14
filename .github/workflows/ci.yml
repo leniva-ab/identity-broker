@@ -80,7 +80,9 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
       - run: make test flows e2e-inprocess
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Also after a failed test, so report.yml records the red results instead of failing on a missing artifact.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: contract-results
           path: bin/contract-results.json
@@ -139,3 +141,16 @@ jobs:
           name: contract-results-compose-aws
           path: bin/contract-results-compose.json
           if-no-files-found: warn
+
+  # Writes contract-results.json and runs.json to platform-manifest. The reporter token needs a
+  # protected ref, so it runs on pushes to main only, and only once the broker is live.
+  # The conclusion is the worst result of all jobs: failure, then cancelled, then skipped.
+  report:
+    if: ${{ always() && vars.IBROKER_URL != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [lint, iac, test, e2e-gcp, e2e-aws]
+    permissions:
+      id-token: write
+      actions: read
+    uses: leniva-ab/shared-workflows/.github/workflows/report.yml@main
+    with:
+      conclusion: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
