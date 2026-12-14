@@ -121,12 +121,6 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	if !slices.Contains(policy.Roles, req.Role) {
 		return deny(core.Deny(400, core.ReasonUnknownRole))
 	}
-	if req.Role == policy.RoleInstaller {
-		// The installer mints only inside onboarding until its own path exists (Task 10).
-		be := core.Deny(400, core.ReasonUnknownRole)
-		be.Matcher = "role"
-		return deny(be)
-	}
 	if s.d.Config.RoleDisabled(req.Role) {
 		return deny(core.Deny(400, core.ReasonRoleDisabled))
 	}
@@ -168,39 +162,19 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 		return j, nil
 	}
 
-	entry, fresh, be := s.installation(ctx, reg, now, jwt)
+	var (
+		tok   core.Token
+		perms core.Permissions
+		ids   []int64
+		names []string
+	)
+	if req.Role == policy.RoleInstaller {
+		perms, tok, be = s.mintInstaller(ctx, bundle, rule, req, jwt)
+	} else {
+		perms, tok, ids, names, be = s.mintRepositoryToken(ctx, bundle, rule, claims, req, reg, now, jwt)
+	}
 	if be != nil {
 		return deny(be)
-	}
-	if !fresh && missesRepos(rule, claims, req, entry) {
-		if entry, be = s.refreshOnMiss(ctx, reg, entry, now, jwt); be != nil {
-			return deny(be)
-		}
-	}
-	perms, be := resolvePermissions(req, rule, bundle)
-	if be != nil {
-		return deny(be)
-	}
-	repos, be := s.resolveRepos(ctx, rule, claims, req, entry, jwt)
-	if be != nil {
-		return deny(be)
-	}
-
-	ids := make([]int64, len(repos))
-	names := make([]string, len(repos))
-	for i, r := range repos {
-		ids[i], names[i] = r.ID, r.Name
-	}
-	slices.Sort(ids)
-	slices.Sort(names)
-
-	j, be := jwt()
-	if be != nil {
-		return deny(be)
-	}
-	tok, err := s.d.SCM.MintToken(ctx, j, entry.installationID, ids, perms)
-	if err != nil {
-		return deny(unavailable(err, core.ReasonSCMUnavailable))
 	}
 
 	sum := sha256.Sum256([]byte(tok.Value))
@@ -599,4 +573,90 @@ func (s *Service) MintInternal(ctx context.Context, ownerID int64, role string, 
 		return core.Token{}, core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 	}
 	return tok, nil
+}
+
+// mintRepositoryToken mints the token of every role but the installer, on the repositories the rule targets.
+func (s *Service) mintRepositoryToken(ctx context.Context, bundle *policy.Bundle, rule *policy.Rule, claims core.Claims,
+	req core.TokenRequest, reg core.Registration, now time.Time, jwt func() (string, *core.BrokerError),
+) (perms core.Permissions, tok core.Token, ids []int64, names []string, be *core.BrokerError) {
+	entry, fresh, be := s.installation(ctx, reg, now, jwt)
+	if be != nil {
+		return nil, tok, nil, nil, be
+	}
+	if !fresh && missesRepos(rule, claims, req, entry) {
+		if entry, be = s.refreshOnMiss(ctx, reg, entry, now, jwt); be != nil {
+			return nil, tok, nil, nil, be
+		}
+	}
+	perms, be = resolvePermissions(req, rule, bundle)
+	if be != nil {
+		return nil, tok, nil, nil, be
+	}
+	repos, be := s.resolveRepos(ctx, rule, claims, req, entry, jwt)
+	if be != nil {
+		return nil, tok, nil, nil, be
+	}
+
+	ids = make([]int64, len(repos))
+	names = make([]string, len(repos))
+	for i, r := range repos {
+		ids[i], names[i] = r.ID, r.Name
+	}
+	slices.Sort(ids)
+	slices.Sort(names)
+
+	j, be := jwt()
+	if be != nil {
+		return nil, tok, nil, nil, be
+	}
+	tok, err := s.d.SCM.MintToken(ctx, j, entry.installationID, ids, perms)
+	if err != nil {
+		return nil, tok, nil, nil, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	return perms, tok, ids, names, nil
+}
+
+// mintInstaller mints on the owner's enterprise installation, without repositories, and only the
+// two enterprise permissions the rule grants (SPEC §8.2).
+func (s *Service) mintInstaller(ctx context.Context, bundle *policy.Bundle, rule *policy.Rule, req core.TokenRequest,
+	jwt func() (string, *core.BrokerError),
+) (core.Permissions, core.Token, *core.BrokerError) {
+	exceeds := core.Deny(403, core.ReasonScopeExceedsPolicy)
+	if bundle.Owner.Enterprise == "" {
+		be := core.Deny(403, core.ReasonNoMatchingRule)
+		be.Matcher = "enterprise"
+		return nil, core.Token{}, be
+	}
+	if len(req.Repositories) > 0 || rule.Targets.Kind != policy.TargetEnterprise {
+		return nil, core.Token{}, exceeds
+	}
+	ceiling := policy.InstallerPermissions()
+	src := rule.Permissions
+	if len(req.Permissions) > 0 {
+		src = req.Permissions
+	}
+	if len(src) == 0 {
+		return nil, core.Token{}, exceeds
+	}
+	perms := make(core.Permissions, len(src))
+	for name, lvl := range src {
+		have, known := ceiling[name]
+		if permLevel[lvl] == 0 || !known || permLevel[lvl] > permLevel[have] || permLevel[lvl] > permLevel[rule.Permissions[name]] {
+			return nil, core.Token{}, exceeds
+		}
+		perms[name] = lvl
+	}
+	j, be := jwt()
+	if be != nil {
+		return nil, core.Token{}, be
+	}
+	id, err := s.d.SCM.FindEnterpriseInstallation(ctx, j, bundle.Owner.Enterprise)
+	if err != nil {
+		return nil, core.Token{}, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	tok, err := s.d.SCM.MintEnterpriseToken(ctx, j, id, perms)
+	if err != nil {
+		return nil, core.Token{}, unavailable(err, core.ReasonSCMUnavailable)
+	}
+	return perms, tok, nil
 }

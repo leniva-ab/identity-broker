@@ -195,6 +195,14 @@ func (c clockSCM) InstallationRepos(ctx context.Context, jwt string, id int64) (
 	return c.SCM.InstallationRepos(ctx, c.fresh(ctx, jwt), id)
 }
 
+func (c clockSCM) FindEnterpriseInstallation(ctx context.Context, jwt, enterprise string) (int64, error) {
+	return c.SCM.FindEnterpriseInstallation(ctx, c.fresh(ctx, jwt), enterprise)
+}
+
+func (c clockSCM) MintEnterpriseToken(ctx context.Context, jwt string, id int64, p core.Permissions) (core.Token, error) {
+	return c.SCM.MintEnterpriseToken(ctx, c.fresh(ctx, jwt), id, p)
+}
+
 func (c clockSCM) MintToken(ctx context.Context, jwt string, id int64, ids []int64, p core.Permissions) (core.Token, error) {
 	return c.SCM.MintToken(ctx, c.fresh(ctx, jwt), id, ids, p)
 }
@@ -250,6 +258,10 @@ func (f *fx) claims(role string, mut func(map[string]any)) map[string]any {
 		c["ref_protected"] = "false"
 		c["event_name"] = "pull_request"
 		c["job_workflow_ref"] = "leniva-ab/shared-workflows/.github/workflows/pr-policy.yml@refs/heads/main"
+	case "installer":
+		c["repository_id"] = "2000001"
+		c["job_workflow_ref"] = "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+		c["environment"] = "org-config"
 	case "org-admin":
 		c["repository_id"] = "2000001"
 		c["job_workflow_ref"] = "leniva-ab/repo-templates/.github/workflows/seed.yml@refs/heads/main"
@@ -552,17 +564,6 @@ func TestExchangeRefusesBeforeReserve(t *testing.T) {
 	}
 	if reserved("nope/unknown-role-jti") {
 		t.Fatal("unknown role reserved the jti")
-	}
-
-	_, be, _ = f.exch("installer", func(c map[string]any) { c["jti"] = "installer-jti" }, core.TokenRequest{})
-	if be == nil || be.Reason != core.ReasonUnknownRole || be.Status != 400 || be.Matcher != "role" || be.AuditID == "" {
-		t.Fatalf("installer: %v", be)
-	}
-	if reserved("installer/installer-jti") {
-		t.Fatal("installer reserved the jti")
-	}
-	if len(f.gh.IssuedTokens()) != 0 {
-		t.Fatal("installer exchange minted a token")
 	}
 
 	long := strings.Repeat("j", 257)
