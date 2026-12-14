@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -68,6 +69,7 @@ func newKey(t *testing.T, i int) *rsa.PrivateKey {
 }
 
 type fx struct {
+	others map[int64]*policy.Bundle // other owners the service knows
 	t      *testing.T
 	now    time.Time
 	iss    *oidc.Issuer
@@ -121,12 +123,14 @@ func (f *fx) stateStore() core.StateStore {
 }
 
 func (f *fx) build() {
+	bundles := map[int64]*policy.Bundle{ownerID: f.bundle}
+	maps.Copy(bundles, f.others)
 	v := idgh.NewVerifier(idgh.VerifierOptions{
 		Issuer: f.iss.URL, Audience: audience, JWKSURL: f.iss.JWKSURL,
 		HTTPClient: http.DefaultClient, Now: func() time.Time { return f.now },
 	})
 	f.svc = onboarding.New(onboarding.Deps{
-		Verifier: v, Agent: agentid.NewFake(v), Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
+		Verifier: v, Agent: agentid.NewFake(v), Bundles: bundles, Config: f.cfg,
 		Custody: f.kc, Store: f.stateStore(), Audit: f.au, SCM: f.scm,
 		Now: func() time.Time { return f.now },
 		NewID: func() string {

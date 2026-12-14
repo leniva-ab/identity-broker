@@ -27,6 +27,7 @@ const (
 	ReasonAgentIdentityInvalid    Reason = "AGENT_IDENTITY_INVALID"
 	ReasonManifestMismatch        Reason = "MANIFEST_MISMATCH"
 	ReasonKeyAppMismatch          Reason = "KEY_APP_MISMATCH"
+	ReasonImportFailed            Reason = "IMPORT_FAILED"
 )
 
 // AllReasons lists every declared reason.
@@ -38,6 +39,7 @@ func AllReasons() []Reason {
 		ReasonAlreadyOnboarded, ReasonKMSUnavailable, ReasonSCMUnavailable,
 		ReasonStoreUnavailable, ReasonAuditUnavailable,
 		ReasonAgentIdentityInvalid, ReasonManifestMismatch, ReasonKeyAppMismatch,
+		ReasonImportFailed,
 	}
 }
 

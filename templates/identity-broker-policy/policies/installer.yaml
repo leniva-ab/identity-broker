@@ -1,12 +1,13 @@
 apiVersion: ibroker.policy/v1
 kind: RolePolicy
 role: installer
-# Enterprise Cloud only. Keep `installer` in the broker's disabled_roles until an enterprise
-# owner has created the installer App by hand and onboarded it (README).
+# Enterprise Cloud only. A disabled role cannot be onboarded: remove `installer` from the broker's
+# disabled_roles only for the onboarding (README), and keep this rule scoped as it is.
 rules:
   - name: install-role-apps
     match:
       repository_id: 2000001
+      ref: refs/heads/main
       job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
       environment: org-config
     targets: enterprise

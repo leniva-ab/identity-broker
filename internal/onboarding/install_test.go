@@ -3,6 +3,7 @@ package onboarding_test
 import (
 	"context"
 	"crypto/x509"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -200,7 +201,7 @@ func TestInstallerRoleIsNotInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.gh.TrustAppKey(installerApp, &k.PublicKey)
-	f.gh.SetApp(installerApp, core.AppInfo{ID: installerApp, Slug: "ent-installer", ClientID: "Iv1.inst"})
+	f.gh.SetApp(installerApp, core.AppInfo{ID: installerApp, Slug: "ent-installer", ClientID: "Iv1.inst", OwnerType: "Enterprise", OwnerSlug: enterprise})
 	resp, be := f.resultFull(agentSA, onboarding.ResultRequest{State: state, AppID: installerApp, ClientID: "Iv1.inst", Slug: "ent-installer", Outcome: "imported"})
 	if be != nil || resp.InstallURL != "" || len(resp.Repositories) != 0 || len(f.installRecords()) != 0 {
 		t.Fatalf("resp %+v be %v records %+v", resp, be, f.installRecords())
@@ -329,5 +330,53 @@ func TestInstallMintsWithoutRepositories(t *testing.T) {
 	ids, perms := f.gh.LastMint()
 	if len(ids) != 0 || perms["enterprise_organization_installations"] != "write" {
 		t.Fatalf("mint %v %v", ids, perms)
+	}
+}
+
+// The installer App is installed on the enterprise, so its rotation is promoted there.
+func TestPromoteInstallerRotation(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	f.withInstaller()
+	next := f.ref("installer") + "-next"
+	f.kc.Create(next)
+	u, be := f.start("installer", true, nil)
+	if be != nil {
+		t.Fatal(be)
+	}
+	pu, _ := url.Parse(u)
+	state := pu.Query().Get("state")
+	if _, be := f.claim(agentSA, state); be != nil {
+		t.Fatal(be)
+	}
+	k := newKey(t, installerKeyIx+1)
+	der, _ := x509.MarshalPKCS8PrivateKey(k)
+	if err := f.kc.Import(ctx, next, der); err != nil {
+		t.Fatal(err)
+	}
+	const newApp = int64(901)
+	f.gh.TrustAppKey(newApp, &k.PublicKey)
+	f.gh.SetApp(newApp, core.AppInfo{ID: newApp, Slug: "ent-installer-2", ClientID: "Iv1.inst2", OwnerType: "Enterprise", OwnerSlug: enterprise})
+	req := onboarding.ResultRequest{State: state, AppID: newApp, ClientID: "Iv1.inst2", Slug: "ent-installer-2", Outcome: "imported"}
+	if be := f.result(agentSA, req); be != nil {
+		t.Fatal(be)
+	}
+
+	if be := f.promote("installer"); be == nil || be.Matcher != "installation" {
+		t.Fatalf("promote before the enterprise installed it: %+v", be)
+	}
+	f.gh.AddEnterpriseInstallation(newApp, 5001, enterprise)
+	if be := f.promote("installer"); be != nil {
+		t.Fatal(be)
+	}
+	live, ok, _ := f.st.GetRegistration(ctx, ownerID, "installer")
+	if !ok || live.AppID != newApp || live.Status != "registered" || live.KeyRef != next {
+		t.Fatalf("live %+v ok=%v", live, ok)
+	}
+	if _, ok, _ := f.st.GetRegistration(ctx, ownerID, "installer@next"); ok {
+		t.Fatal("pending entry left behind")
+	}
+	if n := len(f.gh.EnterpriseCalls()); n != 0 {
+		t.Fatalf("promoting the installer installed something: %+v", f.gh.EnterpriseCalls())
 	}
 }

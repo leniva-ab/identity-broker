@@ -382,12 +382,78 @@ func TestResultInstallerSkipsOwnerMatch(t *testing.T) {
 	}
 	f.gh.TrustAppKey(900, &k.PublicKey)
 	// The enterprise-owned App reports no manifest facts: only its identity and key are checked.
-	f.gh.SetApp(900, core.AppInfo{ID: 900, Slug: "ent-installer", ClientID: "Iv1.inst"})
+	f.gh.SetApp(900, core.AppInfo{ID: 900, Slug: "ent-installer", ClientID: "Iv1.inst", OwnerType: "Enterprise", OwnerSlug: "example-enterprise"})
 	req := onboarding.ResultRequest{State: state, AppID: 900, ClientID: "Iv1.inst", Slug: "ent-installer", Outcome: "imported"}
 	if be := f.result(agentSA, req); be != nil {
 		t.Fatal(be)
 	}
 	if reg, ok, _ := f.st.GetRegistration(context.Background(), ownerID, "installer"); !ok || reg.AppID != 900 || reg.Status != "registered" {
 		t.Fatalf("registration %+v ok=%v", reg, ok)
+	}
+}
+
+// The broker, not the agent, decides which enterprise owns the installer App.
+func TestResultInstallerWrongEnterprise(t *testing.T) {
+	for name, info := range map[string]core.AppInfo{
+		"other enterprise": {OwnerType: "Enterprise", OwnerSlug: "other-enterprise"},
+		"organization":     {OwnerType: "Organization", OwnerID: ownerID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFx(t)
+			ref := f.emptySlot("installer")
+			u, be := f.start("installer", false, nil)
+			if be != nil {
+				t.Fatal(be)
+			}
+			pu, _ := url.Parse(u)
+			state := pu.Query().Get("state")
+			if _, be := f.claim(agentSA, state); be != nil {
+				t.Fatal(be)
+			}
+			k := newKey(t, 0)
+			der, _ := x509.MarshalPKCS8PrivateKey(k)
+			if err := f.kc.Import(context.Background(), ref, der); err != nil {
+				t.Fatal(err)
+			}
+			f.gh.TrustAppKey(901, &k.PublicKey)
+			info.ID, info.Slug, info.ClientID = 901, "ent-installer", "Iv1.inst"
+			f.gh.SetApp(901, info)
+			req := onboarding.ResultRequest{State: state, AppID: 901, ClientID: "Iv1.inst", Slug: "ent-installer", Outcome: "imported"}
+			wantDeny(t, f.result(agentSA, req), 400, core.ReasonManifestMismatch)
+			f.noRegistration("installer")
+		})
+	}
+}
+
+func TestInstallerStartWithoutEnterprise(t *testing.T) {
+	f := newFx(t)
+	f.bundle.Owner.Enterprise = ""
+	f.emptySlot("installer")
+	_, be := f.start("installer", false, nil)
+	wantDeny(t, be, 400, core.ReasonBadRequest)
+	if be.Matcher != "enterprise" {
+		t.Fatalf("matcher %q", be.Matcher)
+	}
+	if _, ok, _ := f.st.PeekOnboardingState(context.Background(), "x", f.now); ok {
+		t.Fatal("state created")
+	}
+}
+
+// Another owner's registered agent is a valid agent, but not for this owner's state.
+func TestClaimOtherOwnersRegisteredAgent(t *testing.T) {
+	f := newFx(t)
+	other := *f.bundle
+	other.Owner.OnboardingAgent = &policy.OnboardingAgent{
+		URL: "https://agent.other.test", Identity: policy.AgentIdentity{GCPServiceAccount: "other-agent@q.iam.gserviceaccount.com"},
+	}
+	f.others = map[int64]*policy.Bundle{ownerID + 1: &other}
+	f.build()
+	f.emptySlot("release")
+	state := f.mustStart("release", false)
+
+	_, be := f.claim("other-agent@q.iam.gserviceaccount.com", state)
+	wantDeny(t, be, 403, core.ReasonAgentIdentityInvalid)
+	if _, be := f.claim(agentSA, state); be != nil {
+		t.Fatalf("state was consumed by the other owner's agent: %v", be)
 	}
 }

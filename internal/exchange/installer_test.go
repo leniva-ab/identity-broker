@@ -27,6 +27,7 @@ rules:
   - name: apply
     match:
       repository_id: 2000001
+      ref: refs/heads/main
       job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
       environment: org-config
     targets: enterprise

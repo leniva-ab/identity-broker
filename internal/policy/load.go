@@ -498,7 +498,7 @@ func validateInstallerMatch(m Match, owner Owner) error {
 	if m.RepositoryID == nil {
 		return errors.New("repository_id is required for role installer")
 	}
-	if m.Ref != "" && m.Ref != "refs/heads/main" {
+	if m.Ref != "refs/heads/main" {
 		return errors.New("ref must be refs/heads/main for role installer")
 	}
 	if m.ProtectedRef != nil && !*m.ProtectedRef {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,7 +41,7 @@ func (c *Client) FindEnterpriseInstallation(ctx context.Context, appJWT, enterpr
 		return 0, err
 	}
 	if found == 0 {
-		return 0, errors.New("github: no installation on the enterprise")
+		return 0, fmt.Errorf("github: no installation on the enterprise: %w", core.ErrNotFound)
 	}
 	return found, nil
 }

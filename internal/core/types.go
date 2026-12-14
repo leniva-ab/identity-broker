@@ -55,7 +55,7 @@ type Registration struct {
 	ClientID string
 	Slug     string
 	KeyRef   string
-	Status   string // "registered" | "pending" | "IMPORT_FAILED"
+	Status   string // "registered" | "pending"
 }
 
 type OnboardingState struct {

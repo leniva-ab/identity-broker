@@ -13,6 +13,7 @@ rules:
   - name: install-apps
     match:
       repository_id: 2000001
+      ref: refs/heads/main
       job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
       environment: org-apply
     targets: enterprise
@@ -191,7 +192,8 @@ func TestLoadControlRepositoryIDs(t *testing.T) {
 func TestInstallerRulePinning(t *testing.T) {
 	cases := []struct{ name, old, repl, want string }{
 		{"repository_id", "      repository_id: 2000001\n", "", "repository_id is required"},
-		{"ref", "      environment: org-apply\n", "      environment: org-apply\n      ref: refs/heads/dev\n", "ref must be refs/heads/main"},
+		{"ref", "      ref: refs/heads/main\n", "      ref: refs/heads/dev\n", "ref must be refs/heads/main"},
+		{"no ref", "      ref: refs/heads/main\n", "", "ref must be refs/heads/main"},
 		{"protected_ref", "      environment: org-apply\n", "      environment: org-apply\n      protected_ref: false\n", "protected_ref must not be false"},
 		{"environment", "      environment: org-apply\n", "", "environment is required"},
 	}

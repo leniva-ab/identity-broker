@@ -173,6 +173,12 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		return deny(be)
 	}
 
+	if role == installerRole && c.bundle.Owner.Enterprise == "" {
+		be := core.Deny(400, core.ReasonBadRequest)
+		be.Matcher = "enterprise"
+		return deny(be)
+	}
+
 	keyRef, be := s.chooseKeyRef(ctx, c.bundle, owner, role, rotate)
 	if be != nil {
 		return deny(be)
@@ -238,12 +244,24 @@ func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.Broke
 	if err != nil {
 		return deny(unavailable(err, core.ReasonKMSUnavailable))
 	}
-	installationID, err := s.d.SCM.FindInstallation(ctx, jwt, owner)
-	if err != nil {
+	var installationID int64
+	if role == installerRole {
+		// The installer App is installed on the enterprise account, not on the org.
+		if c.bundle.Owner.Enterprise == "" {
+			return deny(missing("enterprise"))
+		}
+		installationID, err = s.d.SCM.FindEnterpriseInstallation(ctx, jwt, c.bundle.Owner.Enterprise)
+		if errors.Is(err, core.ErrNotFound) {
+			return deny(missing("installation"))
+		}
+	} else {
+		installationID, err = s.d.SCM.FindInstallation(ctx, jwt, owner)
 		var ie *core.BrokerError
 		if errors.As(err, &ie) && ie.Reason == core.ReasonOwnerNotTrusted {
 			return deny(missing("installation"))
 		}
+	}
+	if err != nil {
 		return deny(unavailable(err, core.ReasonSCMUnavailable))
 	}
 
