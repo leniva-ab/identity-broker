@@ -65,7 +65,7 @@ No App private key, PAT or cloud key exists in any repository, CI secret, workst
 | Term | Meaning |
 |---|---|
 | Owner | A GitHub organization or personal account, identified by numeric ID. |
-| Role | One responsibility, backed by one GitHub App per owner. v1 roles: `release`, `deps-merge`, `deps-approve`, `pr-author`, `reader`, `org-admin`, `governance`, `reporter`, `deploy-gate`. Seeding is a rule of `org-admin`, not its own App (§8.1). |
+| Role | One responsibility, backed by one GitHub App per owner. v1 roles: `release`, `deps-merge`, `deps-approve`, `pr-author`, `reader`, `org-admin`, `governance`, `reporter`, `deploy-gate`, `installer` (Enterprise Cloud only, §8.2). Seeding is a rule of `org-admin`, not its own App (§8.1). |
 | Webhook role | A role whose App sends events to the broker: `deps-approve` (§7A) and `deploy-gate` (§9), on which the broker acts, and `org-admin` (§8), on which it only checks guardrails. |
 | Policy repository | `identity-broker-policy`, one per owner, holding that owner's rules, App manifests, tests and broker-specific role workflows. |
 | Trusted workflow repository | A repository of the same owner, listed by ID in `owner.yaml`, whose reusable workflows write-role rules may name: the policy repository, `shared-workflows` and `repo-templates`. |
@@ -211,6 +211,7 @@ Every rule has at least one allow and one deny case (claims plus request, expect
 | `governance` | Post the central PR-policy result as a check run | `checks: write`, `statuses: write`, `contents: read`, `pull_requests: read`; no bypass | `pr-policy.yml` from `shared-workflows` at `refs/heads/main`, event `pull_request`, same repository. Protected ref not required because PRs run on `refs/pull/*`; the central workflow's code decides the result |
 | `reporter` | Push `contract-results.json` to `platform-manifest` (§15.1) | `contents: write` on `platform-manifest` only | `report.yml` from `shared-workflows`, protected `main` of the reporting repository. A ruleset lets only this App write the `status` branch |
 | `deploy-gate` | Custom deployment protection rule; its App sends `deployment_protection_rule` webhooks | `deployments: write`, `actions: read`, `checks: read` | Inside the broker (§9). Approves branch deployments only; tag deployments are rejected in v1 |
+| `installer` | Installs role Apps on their policy targets and adds new repositories to installations (Enterprise Cloud only, §8.2) | Enterprise permissions "Enterprise organization installations" and "Enterprise organization installation repositories" (read and write) | org-config apply on protected `main` in the approval-gated environment. App created by hand by an enterprise owner (SP-18), no manifest |
 
 Webhook roles run inside the broker, so writers of a target repository cannot influence them, and they cost no Actions minutes. No role uses `schedule`.
 
