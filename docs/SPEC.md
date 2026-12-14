@@ -461,6 +461,10 @@ Every implementation passes the same contract suite. Bundle loading and the cloc
 - Each repository's CI on `main` writes `contract-results.json` (test ID, result, commit SHA, run URL) and pushes it to the `status` branch of `platform-manifest` with a `reporter` token.
 - `platform-manifest` CI fails when a referenced test does not exist, a step has no test, or a test is red; the job summary lists each failed step with its repository and test.
 - The interactive map runs locally (`make map`), because Pages for private repositories needs Enterprise.
+- `shared-workflows` also writes `runs.json` (last CI run per workflow, including `cancelled` and `skipped`) and `deploys.json` (last deploy per environment) beside `contract-results.json` on the `status` branch. Writers run at the end of jobs that run anyway; nothing is scheduled. The viewer re-reads the status files every 60 s only while its tab is visible, and unchanged files answer 304. Formats are owned by the writers in `shared-workflows` and the viewer in `platform-manifest`.
+- An inventory lists every workflow and `action.yml` of the mapped repositories through the contents API, without cloning. The drift check fails when an item is in no flow or node and not in `unmapped.json`, or when an `unmapped.json` entry is stale. It runs in `platform-manifest` CI once `IBROKER_URL` is set, with a `reader` token and `-require-inventory`; until then it runs only locally. See the `platform-manifest` README.
+- `graphify` may be used as a local exploration aid only, with `--code-only` and `GRAPHIFY_BACKEND=none`. Its inferred edges never enter the map.
+- Broker production events are not shown in v1.
 
 ## 16. Documentation format
 
