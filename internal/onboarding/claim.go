@@ -17,6 +17,7 @@ const (
 	outcomeImported         = "imported"
 	outcomeManifestMismatch = "MANIFEST_MISMATCH"
 	outcomeImportFailed     = "IMPORT_FAILED"
+	outcomeKeyAppMismatch   = "KEY_APP_MISMATCH"
 )
 
 // ClaimResponse is what the agent needs to create and import one App (SPEC §11.2).
@@ -162,7 +163,7 @@ func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest
 		if r.AppID <= 0 || r.ClientID == "" || r.Slug == "" {
 			return deny(core.Deny(400, core.ReasonBadRequest))
 		}
-	case outcomeManifestMismatch, outcomeImportFailed:
+	case outcomeManifestMismatch, outcomeImportFailed, outcomeKeyAppMismatch:
 	default:
 		return deny(core.Deny(400, core.ReasonBadRequest))
 	}

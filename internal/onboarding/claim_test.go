@@ -257,7 +257,7 @@ func TestResultManifestMismatch(t *testing.T) {
 }
 
 func TestResultFailureOutcomes(t *testing.T) {
-	for _, outcome := range []string{"IMPORT_FAILED", "MANIFEST_MISMATCH"} {
+	for _, outcome := range []string{"IMPORT_FAILED", "MANIFEST_MISMATCH", "KEY_APP_MISMATCH"} {
 		t.Run(outcome, func(t *testing.T) {
 			f := newFx(t)
 			f.emptySlot("release")
