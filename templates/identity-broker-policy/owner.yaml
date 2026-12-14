@@ -7,3 +7,9 @@ trusted_workflow_repositories:
   - { id: 1000001, name: identity-broker-policy }
   - { id: 1000002, name: shared-workflows }
   - { id: 1000003, name: repo-templates }
+onboarding_agent:
+  url: https://agent.example.test
+  identity:
+    gcp_service_account: agent@p.iam.gserviceaccount.com
+custody:
+  gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker

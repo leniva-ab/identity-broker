@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -270,6 +272,61 @@ func validateOwner(o Owner) error {
 		if r.ID <= 0 || r.Name == "" || strings.Contains(r.Name, "/") {
 			return fmt.Errorf("invalid trusted workflow repository %+v", r)
 		}
+	}
+	if o.Enterprise != "" && !slugRE.MatchString(o.Enterprise) {
+		return fmt.Errorf("enterprise %q must be lowercase letters, digits and hyphens", o.Enterprise)
+	}
+	if o.OnboardingAgent != nil {
+		if err := validateAgent(*o.OnboardingAgent); err != nil {
+			return fmt.Errorf("onboarding_agent.%w", err)
+		}
+	}
+	if o.Custody != nil {
+		if err := validateCustody(*o.Custody); err != nil {
+			return fmt.Errorf("custody%w", err)
+		}
+	}
+	return nil
+}
+
+var (
+	slugRE    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+	keyRingRE = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+$`)
+	localRE   = regexp.MustCompile(`^http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$`)
+)
+
+func validateAgent(a OnboardingAgent) error {
+	if a.URL == "" {
+		return errors.New("url is required")
+	}
+	if u, err := url.Parse(a.URL); err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("url %q is not a valid URL", a.URL)
+	}
+	if !strings.HasPrefix(a.URL, "https://") && !localRE.MatchString(a.URL) {
+		return fmt.Errorf("url %q must be https (http only for 127.0.0.1 or localhost)", a.URL)
+	}
+	if (a.Identity.GCPServiceAccount == "") == (a.Identity.AWSRoleARN == "") {
+		return errors.New("identity must set exactly one of gcp_service_account and aws_role_arn")
+	}
+	return nil
+}
+
+// validateCustody returns an error that starts with a path suffix ("" or ".field: ...").
+func validateCustody(c Custody) error {
+	aws := c.AWSRegion != "" || c.AWSAccount != ""
+	switch {
+	case c.GCPKeyRing != "" && aws:
+		return errors.New(": set either gcp_key_ring or aws_region and aws_account, not both")
+	case c.GCPKeyRing != "":
+		if !keyRingRE.MatchString(c.GCPKeyRing) {
+			return fmt.Errorf(".gcp_key_ring: %q must be projects/P/locations/L/keyRings/R", c.GCPKeyRing)
+		}
+	case aws:
+		if c.AWSRegion == "" || c.AWSAccount == "" {
+			return errors.New(": aws_region and aws_account must both be set")
+		}
+	default:
+		return errors.New(": set gcp_key_ring or aws_region and aws_account")
 	}
 	return nil
 }

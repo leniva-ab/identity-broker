@@ -84,7 +84,7 @@ func TestKnownTestsParsesSpecTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(known) != 33 || !known["A-01"] || !known["A-33"] || known["A-34"] {
+	if len(known) != 41 || !known["A-01"] || !known["A-41"] || known["A-42"] {
 		t.Fatalf("unexpected test IDs: %d", len(known))
 	}
 }

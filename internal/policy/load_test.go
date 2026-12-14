@@ -66,6 +66,16 @@ func TestLoadValid(t *testing.T) {
 	if b.Owner.Login != "leniva-ab" || b.Owner.OwnerID != 9000001 || len(b.Owner.TrustedWorkflowRepositories) != 3 {
 		t.Fatalf("owner: %+v", b.Owner)
 	}
+	if a := b.Owner.OnboardingAgent; a == nil || a.URL != "https://agent.example.test" ||
+		a.Identity.GCPServiceAccount != "agent@p.iam.gserviceaccount.com" || a.Identity.AWSRoleARN != "" {
+		t.Fatalf("onboarding agent: %+v", b.Owner.OnboardingAgent)
+	}
+	if c := b.Owner.Custody; c == nil || c.GCPKeyRing != "projects/p/locations/europe-north1/keyRings/ibroker" {
+		t.Fatalf("custody: %+v", b.Owner.Custody)
+	}
+	if b.Owner.Enterprise != "example-enterprise" {
+		t.Fatalf("enterprise: %q", b.Owner.Enterprise)
+	}
 	if len(b.Policies) != 9 || len(b.Manifests) != 9 || len(b.Cases) != 9 {
 		t.Fatalf("policies=%d manifests=%d cases=%d", len(b.Policies), len(b.Manifests), len(b.Cases))
 	}
@@ -98,6 +108,36 @@ func TestLoadValid(t *testing.T) {
 	}
 }
 
+func TestLoadOwnerRegistrationOptional(t *testing.T) {
+	dir := copyDir(t, validDir)
+	write(t, dir, "owner.yaml", "apiVersion: ibroker.policy/v1\nkind: Owner\nowner_id: 9000001\nlogin: leniva-ab\n"+
+		"trusted_workflow_repositories:\n  - { id: 1000001, name: identity-broker-policy }\n  - { id: 1000002, name: shared-workflows }\n  - { id: 1000003, name: repo-templates }\n")
+	b, err := LoadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Owner.OnboardingAgent != nil || b.Owner.Custody != nil || b.Owner.Enterprise != "" {
+		t.Fatalf("owner: %+v", b.Owner)
+	}
+}
+
+func TestLoadOwnerRegistrationVariants(t *testing.T) {
+	for name, repl := range map[string][2]string{
+		"local http agent":   {"url: https://agent.example.test", "url: http://127.0.0.1:8080"},
+		"localhost agent":    {"url: https://agent.example.test", "url: http://localhost"},
+		"aws agent identity": {"gcp_service_account: agent@p.iam.gserviceaccount.com", "aws_role_arn: arn:aws:iam::123456789012:role/ibroker-agent"},
+		"aws custody":        {"gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker", "aws_region: eu-north-1\n  aws_account: \"123456789012\""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := copyDir(t, validDir)
+			edit(t, dir, "owner.yaml", repl[0], repl[1])
+			if _, err := LoadDir(dir); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestLoadOptionalDepsMerge(t *testing.T) {
 	dir := copyDir(t, validDir)
 	for _, p := range []string{"policies/deps-merge.yaml", "tests/deps-merge/cases.yaml"} {
@@ -117,6 +157,35 @@ func TestLoadRejects(t *testing.T) {
 		mut  func(t *testing.T, dir string)
 		want string
 	}{
+		{"agent url not https", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "url: https://agent.example.test", "url: http://example.com")
+		}, "onboarding_agent.url"},
+		{"agent url localhost lookalike", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "url: https://agent.example.test", "url: http://localhost.evil.test")
+		}, "onboarding_agent.url"},
+		{"agent with two identities", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "gcp_service_account: agent@p.iam.gserviceaccount.com",
+				"gcp_service_account: agent@p.iam.gserviceaccount.com\n    aws_role_arn: arn:aws:iam::123456789012:role/a")
+		}, "onboarding_agent.identity"},
+		{"agent with no identity", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "gcp_service_account: agent@p.iam.gserviceaccount.com", "{}")
+		}, "onboarding_agent.identity"},
+		{"custody with gcp and aws", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker",
+				"gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker\n  aws_region: eu-north-1\n  aws_account: \"123456789012\"")
+		}, "custody"},
+		{"custody empty", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker", "{}")
+		}, "custody"},
+		{"custody malformed key ring", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "projects/p/locations/europe-north1/keyRings/ibroker", "keyRings/ibroker")
+		}, "custody.gcp_key_ring"},
+		{"custody aws without account", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker", "aws_region: eu-north-1")
+		}, "custody"},
+		{"enterprise not a slug", func(t *testing.T, d string) {
+			edit(t, d, "owner.yaml", "enterprise: example-enterprise", "enterprise: Example Enterprise")
+		}, "enterprise"},
 		{"unknown policy apiVersion", func(t *testing.T, d string) {
 			edit(t, d, "policies/release.yaml", "ibroker.policy/v1", "ibroker.policy/v2")
 		}, "apiVersion"},

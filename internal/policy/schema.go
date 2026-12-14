@@ -20,11 +20,32 @@ const (
 )
 
 type Owner struct {
-	APIVersion                  string    `yaml:"apiVersion"`
-	Kind                        string    `yaml:"kind"`
-	OwnerID                     int64     `yaml:"owner_id"`
-	Login                       string    `yaml:"login"`
-	TrustedWorkflowRepositories []RepoRef `yaml:"trusted_workflow_repositories"`
+	APIVersion                  string           `yaml:"apiVersion"`
+	Kind                        string           `yaml:"kind"`
+	OwnerID                     int64            `yaml:"owner_id"`
+	Login                       string           `yaml:"login"`
+	TrustedWorkflowRepositories []RepoRef        `yaml:"trusted_workflow_repositories"`
+	OnboardingAgent             *OnboardingAgent `yaml:"onboarding_agent"`
+	Custody                     *Custody         `yaml:"custody"`
+	Enterprise                  string           `yaml:"enterprise"`
+}
+
+// OnboardingAgent is the owner's onboarding agent; exactly one identity field is set.
+type OnboardingAgent struct {
+	URL      string        `yaml:"url"`
+	Identity AgentIdentity `yaml:"identity"`
+}
+
+type AgentIdentity struct {
+	GCPServiceAccount string `yaml:"gcp_service_account"`
+	AWSRoleARN        string `yaml:"aws_role_arn"`
+}
+
+// Custody locates the owner's keys: a GCP key ring, or an AWS region and account.
+type Custody struct {
+	GCPKeyRing string `yaml:"gcp_key_ring"`
+	AWSRegion  string `yaml:"aws_region"`
+	AWSAccount string `yaml:"aws_account"`
 }
 
 type RepoRef struct {
