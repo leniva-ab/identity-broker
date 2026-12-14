@@ -387,3 +387,11 @@ func TestCanceledContextStillChargesRefresh(t *testing.T) {
 		t.Fatalf("jwks hits went %d -> %d within MinRefresh", before, after)
 	}
 }
+
+func TestVerifySubject(t *testing.T) {
+	f := newFixture(t)
+	c, err := f.v.Verify(context.Background(), f.iss.Sign(f.claims(func(m map[string]any) { m["sub"] = "repo:acme/app:ref:refs/heads/main" })))
+	if err != nil || c.Subject != "repo:acme/app:ref:refs/heads/main" {
+		t.Fatalf("subject: %q %v", c.Subject, err)
+	}
+}

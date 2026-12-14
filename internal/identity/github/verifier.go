@@ -272,6 +272,7 @@ func (v *Verifier) claims(p map[string]json.RawMessage) (core.Claims, error) {
 		}
 		c.Audience = v.o.Audience
 	}
+	c.Subject = str("sub", false)
 	c.JTI = str("jti", true)
 	c.Repository = str("repository", false)
 	c.Ref = str("ref", false)

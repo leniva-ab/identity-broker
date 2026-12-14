@@ -5,7 +5,7 @@ import "time"
 
 // Claims are the verified GitHub Actions OIDC claims.
 type Claims struct {
-	Issuer, Audience, JTI, Repository, Ref, JobWorkflowRef, JobWorkflowSHA, WorkflowRef,
+	Issuer, Audience, Subject, JTI, Repository, Ref, JobWorkflowRef, JobWorkflowSHA, WorkflowRef,
 	EventName, Environment, RunnerEnvironment, SHA, RunID, RunAttempt, Actor string
 	RepositoryOwnerID, RepositoryID, ActorID int64
 	RefProtected                             bool
