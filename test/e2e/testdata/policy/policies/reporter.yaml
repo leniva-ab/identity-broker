@@ -9,3 +9,10 @@ rules:
     targets:
       - { id: 2000004, name: platform-manifest }
     permissions: { contents: write }
+  - name: push-deploy-status
+    match:
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/deploy.yml@refs/heads/main"
+      job_workflow_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    targets:
+      - { id: 2000004, name: platform-manifest }
+    permissions: { contents: write }

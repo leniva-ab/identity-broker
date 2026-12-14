@@ -51,3 +51,29 @@
   expect: deny
   reason: NO_MATCHING_RULE
   matcher: job_workflow_sha
+- name: deploy report job writes deploys.json
+  rule: push-deploy-status
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/deploy.yml@refs/heads/main"
+    job_workflow_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-manifest], permissions: { contents: write } }
+  expect: allow
+- name: deploy report on unprotected ref is denied
+  rule: push-deploy-status
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: false
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/deploy.yml@refs/heads/main"
+    job_workflow_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    event_name: push
+    runner_environment: github-hosted
+  request: { repositories: [platform-manifest], permissions: { contents: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: protected_ref
