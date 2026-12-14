@@ -63,8 +63,10 @@ type AppInfo struct {
 	ID, OwnerID int64
 	Slug        string
 	ClientID    string
-	Permissions Permissions
-	Events      []string
+	// OwnerType and OwnerLogin are GET /app's owner.type ("Organization", "User", "Enterprise") and owner.login.
+	OwnerType, OwnerLogin string
+	Permissions           Permissions
+	Events                []string
 }
 
 type PullRequest struct {

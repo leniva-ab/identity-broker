@@ -747,7 +747,7 @@ func (s *Server) currentApp(w http.ResponseWriter, r *http.Request) {
 		a = core.AppInfo{ID: id}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "owner": map[string]any{"id": a.OwnerID},
+		"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "owner": map[string]any{"id": a.OwnerID, "login": a.OwnerLogin, "type": a.OwnerType},
 		"permissions": a.Permissions, "events": a.Events,
 	})
 }

@@ -142,7 +142,9 @@ func (c *Client) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, er
 		Slug     string `json:"slug"`
 		ClientID string `json:"client_id"`
 		Owner    struct {
-			ID int64 `json:"id"`
+			ID    int64  `json:"id"`
+			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"owner"`
 		Permissions map[string]string `json:"permissions"`
 		Events      []string          `json:"events"`
@@ -157,7 +159,7 @@ func (c *Client) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, er
 		return core.AppInfo{}, errors.New("github: incomplete app response")
 	}
 	return core.AppInfo{
-		ID: out.ID, OwnerID: out.Owner.ID, Slug: out.Slug, ClientID: out.ClientID,
-		Permissions: core.Permissions(out.Permissions), Events: out.Events,
+		ID: out.ID, OwnerID: out.Owner.ID, OwnerType: out.Owner.Type, OwnerLogin: out.Owner.Login,
+		Slug: out.Slug, ClientID: out.ClientID, Permissions: core.Permissions(out.Permissions), Events: out.Events,
 	}, nil
 }

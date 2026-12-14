@@ -382,7 +382,7 @@ func TestConvertManifest(t *testing.T) {
 
 func TestAppForJWT(t *testing.T) {
 	e := setup(t)
-	want := core.AppInfo{ID: appID, OwnerID: 10, Slug: "acme-release", ClientID: "Iv1.x", Permissions: core.Permissions{"contents": "read"}, Events: []string{"push"}}
+	want := core.AppInfo{ID: appID, OwnerID: 10, OwnerType: "Organization", OwnerLogin: "acme", Slug: "acme-release", ClientID: "Iv1.x", Permissions: core.Permissions{"contents": "read"}, Events: []string{"push"}}
 	e.fake.SetApp(appID, want)
 	got, err := e.c.AppForJWT(context.Background(), e.jwt)
 	if err != nil || !reflect.DeepEqual(got, want) {

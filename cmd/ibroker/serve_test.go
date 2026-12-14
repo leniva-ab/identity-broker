@@ -330,3 +330,36 @@ func TestServeLogsDenialsAsJSONWithAuditID(t *testing.T) {
 		t.Fatalf("token in the log: %s", errs.String())
 	}
 }
+
+func writeAgentConfig(t *testing.T, cloud string) string {
+	t.Helper()
+	cfg := "cloud: " + cloud + "\nmode: onboarding-agent\ngithub_api: http://127.0.0.1:1\n" +
+		"agent:\n  owner_id: 42\n  broker_url: http://127.0.0.1:2\n  local_token_url: http://127.0.0.1:3/control/oidc/sign\n"
+	p := filepath.Join(t.TempDir(), "agent.yaml")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestBuildHandlerAgentModeServesAgentRoutesOnly(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "1")
+	h, err := buildHandler(context.Background(), writeAgentConfig(t, "local"), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/healthz": 200, "/callback": 400, "/import?state=s": 200, "/v1/tokens": 404, "/v1/apps/onboarding/claim": 404} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("GET %s: %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+func TestBuildHandlerAgentModeLocalNeedsAllowLocal(t *testing.T) {
+	t.Setenv("IBROKER_ALLOW_LOCAL", "")
+	if _, err := buildHandler(context.Background(), writeAgentConfig(t, "local"), io.Discard); err == nil {
+		t.Fatal("agent started on cloud local without IBROKER_ALLOW_LOCAL")
+	}
+}

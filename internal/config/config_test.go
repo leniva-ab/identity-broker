@@ -270,3 +270,46 @@ func TestDeployKeyRingOnlyForGCP(t *testing.T) {
 		t.Errorf("gcp ring %q", got)
 	}
 }
+
+const agentBase = `
+cloud: gcp
+mode: onboarding-agent
+gcp:
+  project: acme-proj
+  key_ring: projects/acme-proj/locations/europe-north1/keyRings/ibroker
+agent:
+  owner_id: 42
+  broker_url: https://broker.example.com
+`
+
+func TestLoadAgentMode(t *testing.T) {
+	c, err := Load(write(t, agentBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Agent.OwnerID != 42 || c.Agent.BrokerURL != "https://broker.example.com" || len(c.Owners) != 0 {
+		t.Errorf("agent config %+v", c.Agent)
+	}
+}
+
+func TestLoadAgentModeRefusals(t *testing.T) {
+	for name, tc := range map[string]struct{ body, want string }{
+		"no owner":               {strings.Replace(agentBase, "owner_id: 42", "owner_id: 0", 1), "agent.owner_id"},
+		"no broker url":          {strings.Replace(agentBase, "broker_url: https://broker.example.com", "broker_url: \"\"", 1), "agent.broker_url"},
+		"http broker":            {strings.Replace(agentBase, "https://broker", "http://broker", 1), "broker_url"},
+		"owners listed":          {agentBase + base[strings.Index(base, "owners:"):], "owners"},
+		"no key ring":            {strings.Replace(agentBase, "  key_ring: projects/acme-proj/locations/europe-north1/keyRings/ibroker\n", "", 1), "gcp.key_ring"},
+		"aws no account":         {"cloud: aws\nmode: onboarding-agent\naws:\n  region: eu-north-1\nagent:\n  owner_id: 42\n  broker_url: https://broker.example.com\n", "agent.aws_account"},
+		"local token url on gcp": {agentBase + "  local_token_url: http://127.0.0.1:1/x\n", "local"},
+	} {
+		if _, err := Load(write(t, tc.body)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestAgentModeOnlyOnItsOwn(t *testing.T) {
+	if _, err := Load(write(t, strings.Replace(base, "mode: exchange", "mode: exchange\nagent:\n  owner_id: 1", 1))); err == nil {
+		t.Error("agent section accepted outside onboarding-agent mode")
+	}
+}

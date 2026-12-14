@@ -30,6 +30,20 @@ type Config struct {
 	DepsAuthorUserIDs []int64       `yaml:"deps_author_user_ids"`
 	GCP               GCPConfig     `yaml:"gcp"`
 	AWS               AWSConfig     `yaml:"aws"`
+	Agent             AgentConfig   `yaml:"agent"`
+}
+
+// AgentConfig is the whole config of an onboarding agent: one owner, one broker, and the
+// custody location (gcp.key_ring, or aws.region with aws_account) its key refs must lie in.
+type AgentConfig struct {
+	OwnerID   int64  `yaml:"owner_id"`
+	BrokerURL string `yaml:"broker_url"`
+	// AWSAccount is the account the agent runs in; the secret store only creates secrets there.
+	AWSAccount string `yaml:"aws_account"`
+	// LocalTokenURL and LocalClaims make the agent's identity token from the fake issuer's sign
+	// endpoint; they are for cloud local only.
+	LocalTokenURL string         `yaml:"local_token_url"`
+	LocalClaims   map[string]any `yaml:"local_claims"`
 }
 
 // GCPConfig places the GCP adapters; ibroker serve checks it when cloud is gcp.
@@ -121,12 +135,17 @@ func (c *Config) validate() error {
 	}
 	switch c.Mode {
 	case "exchange", "onboarding":
+	case "onboarding-agent":
+		return c.validateAgent()
 	case "combined":
 		if c.Cloud != "local" {
 			return errors.New("mode combined is only allowed with cloud local")
 		}
 	default:
-		return fmt.Errorf("mode %q must be exchange, onboarding or combined", c.Mode)
+		return fmt.Errorf("mode %q must be exchange, onboarding, onboarding-agent or combined", c.Mode)
+	}
+	if c.Agent.set() {
+		return errors.New("agent is only allowed in mode onboarding-agent")
 	}
 	if c.Audience == "" {
 		return errors.New("audience is required")
@@ -171,6 +190,55 @@ func (c *Config) validate() error {
 	}
 	return nil
 }
+
+func (a AgentConfig) set() bool {
+	return a.OwnerID != 0 || a.BrokerURL != "" || a.AWSAccount != "" || a.LocalTokenURL != "" || a.LocalClaims != nil
+}
+
+// validateAgent checks an onboarding agent's config: no bundle, no owners, no audience.
+func (c *Config) validateAgent() error {
+	a := c.Agent
+	switch {
+	case len(c.Owners) > 0:
+		return errors.New("owners must be empty in mode onboarding-agent: the agent has no bundle")
+	case a.OwnerID <= 0:
+		return errors.New("agent.owner_id is required")
+	case a.BrokerURL == "":
+		return errors.New("agent.broker_url is required")
+	}
+	if err := checkURL(c.Cloud == "local", a.BrokerURL); err != nil {
+		return fmt.Errorf("agent.broker_url: %w", err)
+	}
+	if err := checkURL(c.Cloud == "local", c.GitHubAPI); err != nil {
+		return fmt.Errorf("github_api: %w", err)
+	}
+	if c.Cloud != "local" && (a.LocalTokenURL != "" || a.LocalClaims != nil) {
+		return errors.New("agent.local_token_url and agent.local_claims are only allowed with cloud local")
+	}
+	switch c.Cloud {
+	case "gcp":
+		if c.GCP.Project == "" || c.GCP.KeyRing == "" {
+			return errors.New("gcp.project and gcp.key_ring are required for an agent on gcp")
+		}
+	case "aws":
+		if c.AWS.Region == "" {
+			return errors.New("aws.region is required for an agent on aws")
+		}
+		if !accountRe.MatchString(a.AWSAccount) {
+			return errors.New("agent.aws_account must be a 12-digit account ID")
+		}
+	case "local":
+		if a.LocalTokenURL == "" {
+			return errors.New("agent.local_token_url is required with cloud local")
+		}
+		if err := checkURL(true, a.LocalTokenURL); err != nil {
+			return fmt.Errorf("agent.local_token_url: %w", err)
+		}
+	}
+	return nil
+}
+
+var accountRe = regexp.MustCompile(`^[0-9]{12}$`)
 
 func (o OwnerConfig) validate() error {
 	if o.OwnerID <= 0 {

@@ -63,6 +63,9 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Mode == "onboarding-agent" {
+		return app.BuildAgent(ctx, cfg, scmgithub.New(cfg.GitHubAPI, app.HTTPClient(app.DefaultHTTPTimeout)), stderr)
+	}
 	bundles, err := app.LoadBundles(cfg)
 	if err != nil {
 		return nil, err
