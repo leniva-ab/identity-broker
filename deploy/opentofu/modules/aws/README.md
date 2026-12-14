@@ -10,8 +10,10 @@ two arm64 Lambdas on an HTTP API. Inputs, outputs and defaults are in `variables
 - `compute_enabled = false` skips Lambda, API Gateway and the function log groups (the emulator has none of them, see `../../EMULATOR.md`).
 - `lambda_zip` is required when compute is on: a zip with the broker as `bootstrap` (provided.al2023, arm64). Nothing in v1 builds or deploys it.
 - The config layer (`config_yaml` and `bundles`) is staged under `<root>/.ibroker-layer` at apply time and mounted at `/opt/ibroker`.
-- Each key has an explicit policy (SPEC 10): the account root administers it (no Sign, no import), the exchange role gets `kms:Sign` and `kms:DescribeKey`, the onboarding role gets `kms:GetParametersForImport`, `kms:ImportKeyMaterial` and `kms:DescribeKey`. Identity policies grant no KMS. The roles always exist because the key policies name them; `tests/plan.tftest.hcl` pins the exact action sets.
-- Onboarding can only `PutSecretValue` on the pre-created webhook secrets; exchange can only `GetSecretValue`. Lambda log access is limited to `/aws/lambda/<function>`.
+- Each key has an explicit policy (SPEC 10): the account root administers it (no Sign, no import), the exchange and onboarding roles get `kms:Sign` and `kms:DescribeKey`. Neither can import or write secrets (A-38). Identity policies grant no KMS. The roles always exist because the key policies name them; `tests/plan.tftest.hcl` pins the exact action sets.
+- Exchange and onboarding can only `GetSecretValue` on the pre-created webhook secrets.
+- On-demand agent: `onboarding_agent` (default `false`) creates an IAM role and, with `compute_enabled`, a Lambda with a function URL (auth `NONE`: the admin's browser calls it, and the flow is authenticated by the onboarding state and the broker's claim check of the role ARN). The role is the only identity with `kms:GetParametersForImport`, `kms:ImportKeyMaterial` and `kms:DescribeKey` (an `AgentImport` statement in each slot key policy) and `secretsmanager:PutSecretValue` on the slot webhook secrets. The Lambda runs `IBROKER_MODE=onboarding-agent` with `agent_config_yaml` in its own layer. Outputs `agent_url` (null without compute) and `agent_identity` go into owner.yaml `onboarding_agent`.
+  Flow: apply with `onboarding_agent = true`, onboard or rotate, apply with `false`, which removes the role, the statement and the Lambda. Lambda log access is limited to `/aws/lambda/<function>`.
 - Both URL outputs are the same HTTP API, split by route.
 
 Test with `make iac-test`; the emulator apply is `make iac-emulator-aws`.

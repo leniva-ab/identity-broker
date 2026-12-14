@@ -99,3 +99,26 @@ variable "alert_notification_channels" {
   type        = list(string)
   default     = []
 }
+
+variable "onboarding_agent" {
+  description = "Creates the on-demand onboarding agent and its import-only identity; apply true for an onboarding or rotation, then false."
+  type        = bool
+  default     = false
+}
+
+variable "agent_config_yaml" {
+  description = "Content of the agent's config.yaml (owner_id, broker_url, gcp.project, gcp.key_ring). Required when onboarding_agent is true."
+  type        = string
+  default     = ""
+}
+
+variable "agent_ingress" {
+  description = "Ingress of the agent service: all, internal-and-cloud-load-balancing or internal. The admin's browser must reach it, so internal needs a load balancer or VPN."
+  type        = string
+  default     = "all"
+
+  validation {
+    condition     = contains(["all", "internal-and-cloud-load-balancing", "internal"], var.agent_ingress)
+    error_message = "agent_ingress must be all, internal-and-cloud-load-balancing or internal."
+  }
+}

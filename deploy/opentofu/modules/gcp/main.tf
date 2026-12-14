@@ -29,4 +29,5 @@ locals {
 
   exchange_member   = "serviceAccount:${google_service_account.exchange.email}"
   onboarding_member = "serviceAccount:${google_service_account.onboarding.email}"
+  agent_member      = var.onboarding_agent ? "serviceAccount:${google_service_account.agent[0].email}" : ""
 }

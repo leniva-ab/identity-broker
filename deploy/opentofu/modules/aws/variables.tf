@@ -89,3 +89,15 @@ variable "audit_retention_days" {
   type        = number
   default     = 365
 }
+
+variable "onboarding_agent" {
+  description = "Creates the on-demand onboarding agent and its import-only role; apply true for an onboarding or rotation, then false. The Lambda needs compute_enabled."
+  type        = bool
+  default     = false
+}
+
+variable "agent_config_yaml" {
+  description = "Content of the agent's config.yaml (owner_id, broker_url, aws.region, agent.aws_account). Required when onboarding_agent and compute_enabled are true."
+  type        = string
+  default     = ""
+}

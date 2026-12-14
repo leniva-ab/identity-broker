@@ -63,17 +63,17 @@ resource "aws_iam_role_policy" "exchange_data" {
   policy = local.data_policy
 }
 
-# Webhook secrets are pre-created here, so the broker's CreateSecret fallback is never needed.
+# Onboarding reads the webhook secrets; only the agent writes them (agent.tf).
 resource "aws_iam_role_policy" "onboarding_secrets" {
   count = local.secrets_policy
 
-  name = "webhook-secrets-write"
+  name = "webhook-secrets-read"
   role = aws_iam_role.onboarding.id
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["secretsmanager:PutSecretValue"]
+      Action   = ["secretsmanager:GetSecretValue"]
       Resource = local.webhook_arns
     }]
   })

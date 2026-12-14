@@ -43,6 +43,11 @@ override_resource {
 }
 
 override_resource {
+  target = aws_iam_role.agent
+  values = { arn = "arn:aws:iam::000000000000:role/agent" }
+}
+
+override_resource {
   target = aws_secretsmanager_secret.webhook["152985083-deps-approve-webhook"]
   values = { arn = "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps" }
 }
@@ -153,9 +158,9 @@ run "key_policies_name_only_the_two_roles" {
   assert {
     condition = alltrue([for k, v in aws_kms_external_key.key : length([
       for s in jsondecode(v.policy).Statement : s
-      if s.Principal.AWS == aws_iam_role.onboarding.arn && toset(s.Action) == toset(["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"])
+      if s.Principal.AWS == aws_iam_role.onboarding.arn && toset(s.Action) == toset(["kms:Sign", "kms:DescribeKey"])
     ]) == 1])
-    error_message = "every key must allow the onboarding role exactly the import actions"
+    error_message = "every key must allow the onboarding role exactly kms:Sign and kms:DescribeKey"
   }
 
   assert {
@@ -164,7 +169,7 @@ run "key_policies_name_only_the_two_roles" {
       aws_iam_role.exchange.arn,
       aws_iam_role.onboarding.arn,
     ])])
-    error_message = "a key policy names only the account root and the two roles"
+    error_message = "a key policy names only the account root and the two roles (no agent)"
   }
 
   assert {
@@ -193,21 +198,6 @@ run "key_policies_name_only_the_two_roles" {
     error_message = "the account root must not be able to sign or import"
   }
 
-  assert {
-    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
-      for s in jsondecode(v.policy).Statement : !contains(s.Action, "kms:ImportKeyMaterial")
-      if s.Principal.AWS == aws_iam_role.exchange.arn
-    ]]))
-    error_message = "exchange must not import"
-  }
-
-  assert {
-    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
-      for s in jsondecode(v.policy).Statement : !contains(s.Action, "kms:Sign")
-      if s.Principal.AWS == aws_iam_role.onboarding.arn
-    ]]))
-    error_message = "onboarding must not sign"
-  }
 
   # IAM identity policies must not grant KMS at all
   assert {
@@ -231,11 +221,11 @@ run "webhook_secret_access" {
   }
 
   assert {
-    condition = toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Action])) == toset(["secretsmanager:PutSecretValue"]) && toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Resource])) == toset([
+    condition = toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Action])) == toset(["secretsmanager:GetSecretValue"]) && toset(flatten([for s in jsondecode(aws_iam_role_policy.onboarding_secrets[0].policy).Statement : s.Resource])) == toset([
       "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps",
       "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next",
     ])
-    error_message = "onboarding writes, and only writes, the two webhook secrets"
+    error_message = "onboarding reads, and only reads, the two webhook secrets"
   }
 }
 
@@ -343,4 +333,113 @@ run "compute_requires_lambda_zip" {
   }
 
   expect_failures = [aws_lambda_function.exchange, aws_lambda_function.onboarding]
+}
+
+run "agent_off_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_role.agent) + length(aws_iam_role_policy.agent_secrets) + length(aws_lambda_function.agent) + length(aws_lambda_function_url.agent) + length(aws_lambda_permission.agent_url) + length(aws_lambda_layer_version.agent_config) + length(aws_cloudwatch_log_group.agent) + length(aws_iam_role_policy.agent_logs) == 0
+    error_message = "the agent and its IAM exist only when onboarding_agent is true"
+  }
+
+  assert {
+    condition     = output.agent_url == null && output.agent_identity == null
+    error_message = "agent outputs are null while the agent is off"
+  }
+}
+
+run "agent_on_creates_import_only_identity" {
+  command = apply
+
+  variables {
+    onboarding_agent  = true
+    agent_config_yaml = "agent:\n  owner_id: 152985083\n"
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.agent[0]
+    values = { arn = "arn:aws:logs:eu-north-1:000000000000:log-group:/aws/lambda/ibroker-agent" }
+  }
+
+  assert {
+    condition     = output.agent_identity == "arn:aws:iam::000000000000:role/agent" && output.agent_url != null
+    error_message = "agent outputs feed owner.yaml onboarding_agent"
+  }
+
+  # on every slot key the agent may import, describe and nothing else
+  assert {
+    condition = alltrue([for k, v in aws_kms_external_key.key : length([
+      for s in jsondecode(v.policy).Statement : s
+      if s.Principal.AWS == aws_iam_role.agent[0].arn && toset(s.Action) == toset(["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"])
+      ]) == 1 && toset([for s in jsondecode(v.policy).Statement : s.Principal.AWS]) == toset([
+      "arn:aws:iam::${data.aws_caller_identity.current.account_id}:root",
+      aws_iam_role.exchange.arn,
+      aws_iam_role.onboarding.arn,
+      aws_iam_role.agent[0].arn,
+    ])])
+    error_message = "each key policy gives the agent exactly the import actions and names no other principal"
+  }
+
+  assert {
+    condition = toset(flatten([for s in jsondecode(aws_iam_role_policy.agent_secrets[0].policy).Statement : s.Action])) == toset(["secretsmanager:PutSecretValue"]) && toset(flatten([for s in jsondecode(aws_iam_role_policy.agent_secrets[0].policy).Statement : s.Resource])) == toset([
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps",
+      "arn:aws:secretsmanager:eu-north-1:000000000000:secret:deps-next",
+    ])
+    error_message = "the agent writes, and only writes, the two webhook secrets"
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.agent_secrets[0].policy, "kms:") && !strcontains(aws_iam_role_policy.agent_logs[0].policy, "kms:")
+    error_message = "agent identity policies must not mention KMS"
+  }
+
+  assert {
+    condition     = aws_lambda_function_url.agent[0].authorization_type == "NONE" && aws_lambda_function.agent[0].environment[0].variables["IBROKER_MODE"] == "onboarding-agent" && aws_lambda_function.agent[0].role == aws_iam_role.agent[0].arn
+    error_message = "the agent runs in onboarding-agent mode as its own role behind a function URL"
+  }
+}
+
+run "agent_requires_config" {
+  command = plan
+
+  variables {
+    onboarding_agent = true
+  }
+
+  expect_failures = [aws_lambda_function.agent]
+}
+
+run "broker_has_no_import" {
+  command = apply
+
+  variables {
+    onboarding_agent  = true
+    agent_config_yaml = "agent:\n  owner_id: 152985083\n"
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.agent[0]
+    values = { arn = "arn:aws:logs:eu-north-1:000000000000:log-group:/aws/lambda/ibroker-agent" }
+  }
+
+  # A-38: no key policy statement and no identity policy gives exchange or onboarding import or secret writes
+  assert {
+    condition = alltrue(flatten([for k, v in aws_kms_external_key.key : [
+      for s in jsondecode(v.policy).Statement :
+      !anytrue([for a in s.Action : a == "kms:ImportKeyMaterial" || a == "kms:GetParametersForImport" || a == "kms:*" || a == "kms:Import*" || a == "kms:Get*"])
+      if s.Principal.AWS == aws_iam_role.exchange.arn || s.Principal.AWS == aws_iam_role.onboarding.arn
+    ]]))
+    error_message = "no key policy statement grants import to exchange or onboarding"
+  }
+
+  assert {
+    condition = alltrue([for p in [
+      aws_iam_role_policy.exchange_data.policy, aws_iam_role_policy.onboarding_data.policy,
+      aws_iam_role_policy.exchange_secrets[0].policy, aws_iam_role_policy.onboarding_secrets[0].policy,
+      aws_iam_role_policy.function_logs["exchange"].policy, aws_iam_role_policy.function_logs["onboarding"].policy,
+      ] : !strcontains(p, "PutSecretValue") && !strcontains(p, "kms:") && !strcontains(p, "secretsmanager:*")
+    ])
+    error_message = "no exchange or onboarding identity policy writes secrets or touches KMS"
+  }
 }

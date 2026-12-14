@@ -3,6 +3,7 @@ locals {
   # grant use of the key either.
   # Concrete actions only: kms:Create* would include CreateGrant, which lets any principal granted it
   # hand out Sign. No Sign, no import actions, no CreateGrant.
+  # Import belongs to the on-demand agent role alone; the broker roles sign and describe (SPEC 10).
   key_admin_actions = [
     "kms:CreateAlias", "kms:DescribeKey", "kms:EnableKey", "kms:ListAliases", "kms:ListGrants",
     "kms:ListKeyPolicies", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:UpdateAlias",
@@ -13,7 +14,7 @@ locals {
 
   key_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "KeyAdministration"
         Effect    = "Allow"
@@ -29,13 +30,21 @@ locals {
         Resource  = "*"
       },
       {
-        Sid       = "OnboardingImport"
+        Sid       = "OnboardingSign"
         Effect    = "Allow"
         Principal = { AWS = aws_iam_role.onboarding.arn }
-        Action    = ["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"]
+        Action    = ["kms:Sign", "kms:DescribeKey"]
         Resource  = "*"
       },
-    ]
+      ],
+      var.onboarding_agent ? [{
+        Sid       = "AgentImport"
+        Effect    = "Allow"
+        Principal = { AWS = aws_iam_role.agent[0].arn }
+        Action    = ["kms:GetParametersForImport", "kms:ImportKeyMaterial", "kms:DescribeKey"]
+        Resource  = "*"
+      }] : [],
+    )
   })
 }
 

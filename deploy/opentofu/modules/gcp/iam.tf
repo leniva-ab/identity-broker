@@ -9,20 +9,34 @@ resource "google_service_account" "onboarding" {
 }
 
 locals {
-  # The whole policy of each key: nothing else can be added outside OpenTofu.
+  # The whole policy of each key: nothing else can be added outside OpenTofu. Import belongs to the
+  # on-demand agent alone (SPEC 10); exchange and onboarding sign, onboarding also describes.
   key_policy = jsonencode({
-    bindings = [
-      { role = "roles/cloudkms.signerVerifier", members = [local.exchange_member] },
-      { role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] },
-    ]
+    bindings = concat(
+      [
+        { role = "roles/cloudkms.signerVerifier", members = [local.exchange_member, local.onboarding_member] },
+        { role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] },
+      ],
+      var.onboarding_agent ? [
+        { role = "roles/cloudkms.importer", members = [local.agent_member] },
+        { role = google_project_iam_custom_role.agent_version_create[0].id, members = [local.agent_member] },
+      ] : [],
+    )
   })
 
-  secret_bindings = merge([
-    for ref in local.webhook_refs : {
-      "${ref}/exchange"   = { secret = ref, member = local.exchange_member, role = "roles/secretmanager.secretAccessor" }
-      "${ref}/onboarding" = { secret = ref, member = local.onboarding_member, role = "roles/secretmanager.secretVersionAdder" }
-    }
-  ]...)
+  secret_bindings = merge(
+    merge([
+      for ref in local.webhook_refs : {
+        "${ref}/exchange"   = { secret = ref, member = local.exchange_member, role = "roles/secretmanager.secretAccessor" }
+        "${ref}/onboarding" = { secret = ref, member = local.onboarding_member, role = "roles/secretmanager.secretAccessor" }
+      }
+    ]...),
+    var.onboarding_agent ? merge([
+      for ref in local.webhook_refs : {
+        "${ref}/agent" = { secret = ref, member = local.agent_member, role = "roles/secretmanager.secretVersionAdder" }
+      }
+    ]...) : {},
+  )
 }
 
 resource "google_kms_crypto_key_iam_policy" "policy" {
@@ -33,11 +47,14 @@ resource "google_kms_crypto_key_iam_policy" "policy" {
 }
 
 # CreateImportJob has the key ring as its parent, so a per-key binding cannot authorize it
-# (SPEC 10 fallback). The import alert in audit.tf covers the wider scope.
-resource "google_kms_key_ring_iam_member" "onboarding_importer" {
+# (SPEC 10 fallback). Only the agent holds it, and only while it exists; the import alert in
+# audit.tf covers the wider scope.
+resource "google_kms_key_ring_iam_member" "agent_importer" {
+  count = var.onboarding_agent ? 1 : 0
+
   key_ring_id = google_kms_key_ring.ring.id
   role        = "roles/cloudkms.importer"
-  member      = local.onboarding_member
+  member      = local.agent_member
 }
 
 resource "google_secret_manager_secret" "webhook" {
