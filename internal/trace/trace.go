@@ -40,6 +40,7 @@ func (r *Recorder) add(to, key string) {
 // Keys lists every event key, sorted, for the flow lint.
 var Keys = []string{
 	"audit.write",
+	"ghapi.accessible_repos",
 	"ghapi.add_repos",
 	"ghapi.answer_deployment",
 	"ghapi.app_for_jwt",
@@ -247,6 +248,11 @@ func (w scm) FindEnterpriseInstallation(ctx context.Context, appJWT, enterprise 
 func (w scm) MintEnterpriseToken(ctx context.Context, appJWT string, installationID int64, p core.Permissions) (core.Token, error) {
 	w.r.add("ghapi", "ghapi.mint_enterprise_token")
 	return w.in.MintEnterpriseToken(ctx, appJWT, installationID, p)
+}
+
+func (w scm) AccessibleRepos(ctx context.Context, token, enterprise, org string) ([]core.Repo, error) {
+	w.r.add("ghapi", "ghapi.accessible_repos")
+	return w.in.AccessibleRepos(ctx, token, enterprise, org)
 }
 
 func (w scm) InstallOnOrg(ctx context.Context, token, enterprise, org, clientID string, repoNames []string) (int64, error) {

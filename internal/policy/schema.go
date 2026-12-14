@@ -30,6 +30,9 @@ type Owner struct {
 	OnboardingAgent             *OnboardingAgent `yaml:"onboarding_agent"`
 	Custody                     *Custody         `yaml:"custody"`
 	Enterprise                  string           `yaml:"enterprise"`
+	// ControlRepositoryIDs are the repositories no installer install of an owner-repositories
+	// rule reaches (SPEC §8): org-config, deploy and the like. The policy repository is always one.
+	ControlRepositoryIDs []int64 `yaml:"control_repository_ids"`
 }
 
 // OnboardingAgent is the owner's onboarding agent; exactly one identity field is set.

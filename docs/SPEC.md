@@ -174,6 +174,7 @@ onboarding_agent:
 custody:                                     # where this owner's keys and webhook secrets live
   gcp_key_ring: projects/P/locations/L/keyRings/R    # or aws_region and aws_account
 enterprise: example-enterprise               # optional; enables the installer role (§8.1)
+control_repository_ids: [2000001]            # optional; repositories owner-repositories installs never reach (§8.2); the policy repository always is one
 ```
 
 The agent URL, agent identity and custody location come only from the verified bundle, never from broker deployment config (§7). A bundle without `onboarding_agent` cannot start an onboarding.

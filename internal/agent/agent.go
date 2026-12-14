@@ -138,10 +138,11 @@ type result struct {
 	Outcome  string `json:"outcome"`
 }
 
-// reply is what the broker may answer to a result; Task 9 fills the install fields.
+// reply is what the broker may answer to a result: the manual install path, when there is one.
 type reply struct {
 	InstallURL   string   `json:"install_url"`
 	Repositories []string `json:"repositories"`
+	Note         string   `json:"note"`
 }
 
 func (h *handler) post(ctx context.Context, path string, in, out any) error {
@@ -308,7 +309,7 @@ func (h *handler) finish(w http.ResponseWriter, r *http.Request, state string, r
 	switch res.Outcome {
 	case outcomeImported:
 		d.Message = "Outcome: imported. The App's key is in your custody and the broker verified it."
-		d.InstallURL, d.Repositories = safeURL(rep.InstallURL), rep.Repositories
+		d.InstallURL, d.Repositories, d.Note = safeURL(rep.InstallURL), rep.Repositories, rep.Note
 	default:
 		d.Message += " Nothing was registered. Delete the App in GitHub and ask your operator to reset the slot."
 	}

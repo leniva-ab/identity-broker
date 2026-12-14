@@ -401,14 +401,14 @@ func TestAgentClaimAndResult(t *testing.T) {
 	}
 
 	w = do(h, "POST", "/v1/apps/onboarding/result", `{"state":"s1","app_id":5,"client_id":"c","slug":"a-b","outcome":"imported"}`, map[string]string{"Authorization": "Bearer agent.tok"})
-	if w.Code != 200 || w.Body.String() != `{"status":"ok","install_url":"","repositories":[]}`+"\n" ||
+	if w.Code != 200 || w.Body.String() != `{"status":"ok","install_url":"","repositories":[],"note":""}`+"\n" ||
 		fo.gotRes != (onboarding.ResultRequest{State: "s1", AppID: 5, ClientID: "c", Slug: "a-b", Outcome: "imported"}) {
 		t.Fatalf("result %d %q %+v", w.Code, w.Body, fo.gotRes)
 	}
 
-	fo.res = onboarding.ResultResponse{InstallURL: "https://github.com/apps/a-b/installations/new", Repositories: []string{"r1", "r2"}}
+	fo.res = onboarding.ResultResponse{InstallURL: "https://github.com/apps/a-b/installations/new", Repositories: []string{"r1", "r2"}, Note: "n"}
 	w = do(h, "POST", "/v1/apps/onboarding/result", `{"state":"s1","app_id":5,"client_id":"c","slug":"a-b","outcome":"imported"}`, map[string]string{"Authorization": "Bearer agent.tok"})
-	if w.Code != 200 || w.Body.String() != `{"status":"ok","install_url":"https://github.com/apps/a-b/installations/new","repositories":["r1","r2"]}`+"\n" {
+	if w.Code != 200 || w.Body.String() != `{"status":"ok","install_url":"https://github.com/apps/a-b/installations/new","repositories":["r1","r2"],"note":"n"}`+"\n" {
 		t.Fatalf("result with install %d %q", w.Code, w.Body)
 	}
 

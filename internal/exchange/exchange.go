@@ -121,6 +121,12 @@ func (s *Service) Exchange(ctx context.Context, rawOIDC string, req core.TokenRe
 	if !slices.Contains(policy.Roles, req.Role) {
 		return deny(core.Deny(400, core.ReasonUnknownRole))
 	}
+	if req.Role == policy.RoleInstaller {
+		// The installer mints only inside onboarding until its own path exists (Task 10).
+		be := core.Deny(400, core.ReasonUnknownRole)
+		be.Matcher = "role"
+		return deny(be)
+	}
 	if s.d.Config.RoleDisabled(req.Role) {
 		return deny(core.Deny(400, core.ReasonRoleDisabled))
 	}

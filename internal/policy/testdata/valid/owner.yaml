@@ -13,3 +13,4 @@ onboarding_agent:
 custody:
   gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker
 enterprise: example-enterprise
+control_repository_ids: [2000001]

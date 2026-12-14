@@ -295,6 +295,13 @@ func validateOwner(o Owner) error {
 			return fmt.Errorf("invalid trusted workflow repository %+v", r)
 		}
 	}
+	seenControl := map[int64]bool{}
+	for _, id := range o.ControlRepositoryIDs {
+		if id <= 0 || seenControl[id] {
+			return fmt.Errorf("invalid or duplicate control_repository_ids entry %d", id)
+		}
+		seenControl[id] = true
+	}
 	if o.Enterprise != "" && !slugRE.MatchString(o.Enterprise) {
 		return fmt.Errorf("enterprise %q must be lowercase letters, digits and hyphens", o.Enterprise)
 	}
@@ -482,7 +489,30 @@ func validateTargets(role string, t Targets) error {
 	return nil
 }
 
+// validateInstallerMatch pins an installer rule to org-config apply on protected main in an
+// approval environment (SPEC §6).
+func validateInstallerMatch(m Match) error {
+	if m.RepositoryID == nil {
+		return errors.New("repository_id is required for role installer")
+	}
+	if m.Ref != "" && m.Ref != "refs/heads/main" {
+		return errors.New("ref must be refs/heads/main for role installer")
+	}
+	if m.ProtectedRef != nil && !*m.ProtectedRef {
+		return errors.New("protected_ref must not be false for role installer")
+	}
+	if m.Environment == "" {
+		return errors.New("environment is required for role installer")
+	}
+	return nil
+}
+
 func validateMatch(role string, m Match, owner Owner) error {
+	if role == RoleInstaller {
+		if err := validateInstallerMatch(m); err != nil {
+			return err
+		}
+	}
 	if inBrokerRoles[role] {
 		// deploy-gate matches the deployment's repository and ref (SPEC §9); no claims exist.
 		gate := role == "deploy-gate"

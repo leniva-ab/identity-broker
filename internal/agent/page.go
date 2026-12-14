@@ -12,7 +12,8 @@ const pageCSP = "default-src 'none'; form-action 'self'; frame-ancestors 'none';
 var tmpl = template.Must(template.New("page").Parse(`<!doctype html><html><head><meta charset="utf-8"><title>ibroker onboarding agent</title></head><body>
 {{define "done"}}<h1>{{.Heading}}</h1><p>{{.Message}}</p>
 {{if .InstallURL}}<p>Install the App on the listed repositories only: <a href="{{.InstallURL}}">{{.InstallURL}}</a></p>{{end}}
-{{if .Repositories}}<ul>{{range .Repositories}}<li>{{.}}</li>{{end}}</ul>{{end}}{{end}}
+{{if .Repositories}}<ul>{{range .Repositories}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if .Note}}<p>{{.Note}}</p>{{end}}{{end}}
 {{define "form"}}<h1>Import the installer App key</h1>
 <form method="post" action="/import?state={{.State}}" enctype="multipart/form-data">
 <p><label>App ID <input name="app_id" inputmode="numeric" required></label></p>
@@ -29,6 +30,7 @@ type pageData struct {
 	Message      string
 	InstallURL   string
 	Repositories []string
+	Note         string
 }
 
 func writePage(w http.ResponseWriter, status int, d pageData) {

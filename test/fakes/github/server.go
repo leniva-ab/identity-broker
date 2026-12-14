@@ -103,6 +103,7 @@ type Server struct {
 	tokenTTL   time.Duration
 	nextTokSeq int
 	entCalls   []EnterpriseCall
+	accessible map[string][]core.Repo
 	nextInstID int64
 }
 
@@ -149,6 +150,16 @@ func (s *Server) AddEnterpriseInstallation(appID, installationID int64, slug str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.installs = append(s.installs, installation{appID: appID, id: installationID, enterprise: slug})
+}
+
+// SetAccessibleRepos sets what the enterprise's accessible_repositories listing of org returns.
+func (s *Server) SetAccessibleRepos(enterprise, org string, repos []core.Repo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.accessible == nil {
+		s.accessible = map[string][]core.Repo{}
+	}
+	s.accessible[enterprise+"/"+org] = repos
 }
 
 // EnterpriseCalls returns the install and add-repositories calls so far, in order.
@@ -331,6 +342,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.mint(w, r, raw)
 	}))
 	mux.HandleFunc("DELETE /installation/token", s.revoke)
+	mux.HandleFunc("GET /enterprises/{enterprise}/apps/installable_organizations/{org}/accessible_repositories", s.instAuth(s.accessibleRepos))
 	mux.HandleFunc("POST /enterprises/{enterprise}/apps/organizations/{org}/installations", s.instAuth(s.enterpriseInstall))
 	mux.HandleFunc("PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{id}/repositories/add", s.instAuth(s.enterpriseAdd))
 	mux.HandleFunc("GET /installation/repositories", s.instAuth(s.instRepos))
@@ -533,6 +545,22 @@ func (s *Server) enterpriseAuth(tok, perm string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Server) accessibleRepos(w http.ResponseWriter, r *http.Request) {
+	if !s.enterpriseAuth(bearer(r), "enterprise_organization_installations") {
+		http.Error(w, "resource not accessible", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	all := s.accessible[r.PathValue("enterprise")+"/"+r.PathValue("org")]
+	s.mu.Unlock()
+	lo, hi := s.page(w, r, len(all))
+	out := []map[string]any{}
+	for _, repo := range all[lo:hi] {
+		out = append(out, map[string]any{"id": repo.ID, "name": repo.Name})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) enterpriseInstall(w http.ResponseWriter, r *http.Request) {

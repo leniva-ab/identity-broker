@@ -156,6 +156,8 @@ type EnterpriseAPI interface {
 	FindEnterpriseInstallation(ctx context.Context, appJWT, enterprise string) (int64, error)
 	// MintEnterpriseToken mints an installation token without repositories, for an enterprise installation.
 	MintEnterpriseToken(ctx context.Context, appJWT string, installationID int64, p Permissions) (Token, error)
+	// AccessibleRepos lists every repository of org the enterprise can install Apps on, by current name.
+	AccessibleRepos(ctx context.Context, token, enterprise, org string) ([]Repo, error)
 	// InstallOnOrg installs the App with clientID on org with repository_selection selected and
 	// exactly repoNames, and returns the new installation ID.
 	InstallOnOrg(ctx context.Context, token, enterprise, org, clientID string, repoNames []string) (int64, error)

@@ -80,7 +80,7 @@ func (rt *Router) checkBypassActors(ctx context.Context, d delivery, login strin
 	apps := map[int64]bool{}
 	for _, role := range policy.Roles {
 		if role == policy.RoleInstaller {
-			// Not a role of roles.json, so org-config never lists it as a bypass actor.
+			// Enterprise-owned and never a ruleset bypass actor, whatever roles.json lists for its key slots.
 			continue
 		}
 		reg, found, err := rt.d.Store.GetRegistration(ctx, d.reg.OwnerID, role)

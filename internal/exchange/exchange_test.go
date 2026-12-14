@@ -554,6 +554,17 @@ func TestExchangeRefusesBeforeReserve(t *testing.T) {
 		t.Fatal("unknown role reserved the jti")
 	}
 
+	_, be, _ = f.exch("installer", func(c map[string]any) { c["jti"] = "installer-jti" }, core.TokenRequest{})
+	if be == nil || be.Reason != core.ReasonUnknownRole || be.Status != 400 || be.Matcher != "role" || be.AuditID == "" {
+		t.Fatalf("installer: %v", be)
+	}
+	if reserved("installer/installer-jti") {
+		t.Fatal("installer reserved the jti")
+	}
+	if len(f.gh.IssuedTokens()) != 0 {
+		t.Fatal("installer exchange minted a token")
+	}
+
 	long := strings.Repeat("j", 257)
 	_, be, _ = f.exch("release", func(c map[string]any) { c["jti"] = long }, core.TokenRequest{})
 	if be == nil || be.Reason != core.ReasonOIDCInvalid || be.Status != 401 {

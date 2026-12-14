@@ -367,15 +367,18 @@ func TestAgentHealthz(t *testing.T) {
 
 func TestAgentDonePageShowsInstallInfo(t *testing.T) {
 	f := newFx(t, manifestClaim(nil))
-	f.broker.resultReply = `{"status":"ok","install_url":"https://github.com/apps/acme-deps-approve/installations/new","repositories":["acme/one","acme/<b>two"]}`
+	f.broker.resultReply = `{"status":"ok","install_url":"https://github.com/apps/acme-deps-approve/installations/new","repositories":["acme/one","acme/<b>two"],"note":"all repositories except: <i>org-config</i>"}`
 	f.convert("c1", nil)
 	rec := f.callback("c1", state)
 	body := rec.Body.String()
 	if !strings.Contains(body, "https://github.com/apps/acme-deps-approve/installations/new") || !strings.Contains(body, "acme/one") {
 		t.Fatalf("no install info: %s", body)
 	}
-	if strings.Contains(body, "<b>two") {
-		t.Fatal("repository name not escaped")
+	if strings.Contains(body, "<b>two") || strings.Contains(body, "<i>org-config") {
+		t.Fatal("repository name or note not escaped")
+	}
+	if !strings.Contains(body, "all repositories except: &lt;i&gt;org-config&lt;/i&gt;") {
+		t.Fatalf("note missing: %s", body)
 	}
 }
 

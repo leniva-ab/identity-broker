@@ -394,5 +394,6 @@ func (s *srv) onboardResult(w http.ResponseWriter, r *http.Request) {
 		Status       string   `json:"status"`
 		InstallURL   string   `json:"install_url"`
 		Repositories []string `json:"repositories"`
-	}{"ok", res.InstallURL, repos})
+		Note         string   `json:"note"`
+	}{"ok", res.InstallURL, repos, res.Note})
 }

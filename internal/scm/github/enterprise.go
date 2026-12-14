@@ -106,3 +106,32 @@ func (c *Client) AddRepos(ctx context.Context, token, enterprise, org string, in
 	_, err = c.do(ctx, http.MethodPatch, path+"/"+strconv.FormatInt(installationID, 10)+"/repositories/add", token, body, nil)
 	return err
 }
+
+// AccessibleRepos pages through the repositories the enterprise can install Apps on in org.
+func (c *Client) AccessibleRepos(ctx context.Context, token, enterprise, org string) ([]core.Repo, error) {
+	if c.base == nil {
+		return nil, errors.New("github: invalid base url")
+	}
+	if !validSegment(enterprise) || !validSegment(org) {
+		return nil, errors.New("github: invalid enterprise or organization")
+	}
+	path := "/enterprises/" + url.PathEscape(enterprise) + "/apps/installable_organizations/" + url.PathEscape(org) + "/accessible_repositories?per_page=100"
+	repos := []core.Repo{}
+	err := c.paged(ctx, path, token, func(body json.RawMessage) error {
+		var page []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return errors.New("github: decode accessible repositories")
+		}
+		for _, r := range page {
+			repos = append(repos, core.Repo{ID: r.ID, Name: r.Name})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return repos, nil
+}

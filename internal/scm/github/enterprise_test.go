@@ -90,3 +90,28 @@ func TestEnterpriseCallNeedsEnterpriseToken(t *testing.T) {
 		t.Fatalf("%d calls recorded", n)
 	}
 }
+
+func TestAccessibleRepos(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.fake.AddEnterpriseInstallation(appID, 12, "ent-a")
+	var want []core.Repo
+	for i := range 130 {
+		want = append(want, core.Repo{ID: int64(100 + i), Name: "r" + string(rune('a'+i%26)) + string(rune('a'+i/26))})
+	}
+	e.fake.SetAccessibleRepos("ent-a", "acme", want)
+	tok, err := e.c.MintEnterpriseToken(ctx, e.jwt, 12, core.Permissions{"enterprise_organization_installations": "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.c.AccessibleRepos(ctx, tok.Value, "ent-a", "acme")
+	if err != nil || len(got) != 130 || got[129].ID != 229 || got[0].Name != want[0].Name {
+		t.Fatalf("%d repos, %v", len(got), err)
+	}
+	if got, err := e.c.AccessibleRepos(ctx, tok.Value, "ent-a", "empty"); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty listing %v %v", got, err)
+	}
+	if _, err := e.c.AccessibleRepos(ctx, tok.Value, "ent-a", "a/b"); err == nil {
+		t.Fatal("slash in organization")
+	}
+}

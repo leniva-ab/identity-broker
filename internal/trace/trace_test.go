@@ -80,6 +80,9 @@ func (f fakeSCM) FindEnterpriseInstallation(context.Context, string, string) (in
 func (f fakeSCM) MintEnterpriseToken(context.Context, string, int64, core.Permissions) (core.Token, error) {
 	return core.Token{}, f.err
 }
+func (f fakeSCM) AccessibleRepos(context.Context, string, string, string) ([]core.Repo, error) {
+	return nil, f.err
+}
 func (f fakeSCM) InstallOnOrg(context.Context, string, string, string, string, []string) (int64, error) {
 	return 0, f.err
 }

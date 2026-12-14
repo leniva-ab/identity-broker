@@ -9,6 +9,7 @@ import (
 
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/onboarding"
+	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
 const (
@@ -22,6 +23,7 @@ const (
 // with an installation on the enterprise.
 func (f *fx) withInstaller() {
 	f.t.Helper()
+	f.bundle.Policies["installer"] = policy.RolePolicy{Role: "installer"}
 	ref := f.emptySlot("installer")
 	k := newKey(f.t, installerKeyIx)
 	der, err := x509.MarshalPKCS8PrivateKey(k)
@@ -33,6 +35,10 @@ func (f *fx) withInstaller() {
 	}
 	f.gh.TrustAppKey(installerApp, &k.PublicKey)
 	f.gh.AddEnterpriseInstallation(installerApp, installerInst, enterprise)
+	f.gh.SetAccessibleRepos(enterprise, "leniva-ab", []core.Repo{
+		{ID: policyRep, Name: "identity-broker-policy"}, {ID: 2000001, Name: "org-config"},
+		{ID: 2000002, Name: "platform-app"}, {ID: 2000010, Name: "service-a"},
+	})
 	if err := f.st.PutRegistration(context.Background(), core.Registration{
 		OwnerID: ownerID, Role: "installer", AppID: installerApp, ClientID: "Iv1.inst", Slug: "ent-installer", KeyRef: ref, Status: "registered",
 	}); err != nil {
@@ -102,7 +108,8 @@ func TestInstallAfterRegister(t *testing.T) {
 func TestInstallNoTargets(t *testing.T) {
 	f := newFx(t)
 	f.withInstaller()
-	// reader targets owner-repositories, and the bundle carries no repository list.
+	// reader targets owner-repositories and the organization has no repository besides the control ones.
+	f.gh.SetAccessibleRepos(enterprise, "leniva-ab", []core.Repo{{ID: policyRep, Name: "identity-broker-policy"}})
 	resp := f.registerViaResult("reader", 1201, 0, false)
 	if n := len(f.gh.EnterpriseCalls()); n != 0 {
 		t.Fatalf("%d install calls, want none", n)
@@ -123,6 +130,9 @@ func TestNoInstallerReturnsInstallURL(t *testing.T) {
 	if resp.InstallURL != "https://github.com/apps/leniva-ab-pr-author/installations/new" ||
 		!slices.Equal(resp.Repositories, []string{"platform-app"}) {
 		t.Fatalf("response %+v", resp)
+	}
+	if !strings.Contains(resp.Note, "verify them before installing") || strings.Contains(resp.Note, "all repositories") {
+		t.Fatalf("note %q", resp.Note)
 	}
 	recs := f.installRecords()
 	if len(recs) != 1 || recs[0].Detail["event"] != "install_url" || recs[0].Detail["install_url"] != resp.InstallURL ||
@@ -235,5 +245,89 @@ func TestPromoteWithoutInstallerCallsNothing(t *testing.T) {
 	}
 	if len(f.gh.EnterpriseCalls()) != 0 || len(f.installRecords()) != before {
 		t.Fatalf("calls %+v records %d->%d", f.gh.EnterpriseCalls(), before, len(f.installRecords()))
+	}
+}
+
+// Without an installer, an owner-repositories rule is named as "all repositories except" the control ones.
+func TestNoInstallerNamesAllExceptControl(t *testing.T) {
+	f := newFx(t)
+	resp := f.registerViaResult("reader", 1230, 0, false)
+	if resp.InstallURL == "" || len(resp.Repositories) != 0 ||
+		!strings.Contains(resp.Note, "all repositories except: repository ID 2000001, identity-broker-policy") {
+		t.Fatalf("response %+v", resp)
+	}
+}
+
+// The kill switch and the bundle both gate the installer.
+func TestInstallerDisabledOrNotInBundleFallsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mut  func(*fx)
+	}{
+		{"disabled_roles", func(f *fx) { f.cfg.DisabledRoles = append(f.cfg.DisabledRoles, "installer") }},
+		{"no installer policy", func(f *fx) { delete(f.bundle.Policies, "installer") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFx(t)
+			f.withInstaller()
+			tc.mut(f)
+			resp := f.registerViaResult("pr-author", 1240, 0, false)
+			if len(f.gh.EnterpriseCalls()) != 0 || len(f.gh.IssuedTokens()) != 0 {
+				t.Fatalf("the installer was used: calls %+v", f.gh.EnterpriseCalls())
+			}
+			if resp.InstallURL == "" || !slices.Equal(resp.Repositories, []string{"platform-app"}) {
+				t.Fatalf("response %+v", resp)
+			}
+			recs := f.installRecords()
+			if len(recs) != 1 || recs[0].Detail["installer"] != "disabled" {
+				t.Fatalf("audit %+v", recs)
+			}
+		})
+	}
+}
+
+// Targets are decided by ID: the current name comes from GitHub, and an ID it does not list is
+// dropped and audited, never installed under a stale bundle name.
+func TestInstallResolvesTargetsByID(t *testing.T) {
+	f := newFx(t)
+	f.withInstaller()
+	f.gh.SetAccessibleRepos(enterprise, "leniva-ab", []core.Repo{{ID: 2000002, Name: "platform-app-renamed"}})
+	f.registerViaResult("pr-author", 1250, 0, false)
+	calls := f.gh.EnterpriseCalls()
+	if len(calls) != 1 || !slices.Equal(calls[0].Repositories, []string{"platform-app-renamed"}) {
+		t.Fatalf("calls %+v", calls)
+	}
+
+	f2 := newFx(t)
+	f2.withInstaller()
+	f2.gh.SetAccessibleRepos(enterprise, "leniva-ab", []core.Repo{{ID: 2000099, Name: "platform-app"}})
+	resp := f2.registerViaResult("pr-author", 1251, 0, false)
+	if len(f2.gh.EnterpriseCalls()) != 0 || resp.InstallURL != "" {
+		t.Fatalf("calls %+v resp %+v", f2.gh.EnterpriseCalls(), resp)
+	}
+	recs := f2.installRecords()
+	if len(recs) != 1 || recs[0].Detail["installer"] != "no targets" || !slices.Equal(recs[0].Detail["dropped_ids"].([]int64), []int64{2000002}) {
+		t.Fatalf("audit %+v", recs)
+	}
+}
+
+// owner-repositories means every accessible repository except the control ones.
+func TestInstallOwnerRepositoriesExcludesControl(t *testing.T) {
+	f := newFx(t)
+	f.withInstaller()
+	f.registerViaResult("reader", 1260, 0, false)
+	calls := f.gh.EnterpriseCalls()
+	if len(calls) != 1 || !slices.Equal(calls[0].Repositories, []string{"platform-app", "service-a"}) {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+func TestInstallMintsWithoutRepositories(t *testing.T) {
+	f := newFx(t)
+	f.withInstaller()
+	f.registerViaResult("pr-author", 1270, 0, false)
+	ids, perms := f.gh.LastMint()
+	if len(ids) != 0 || perms["enterprise_organization_installations"] != "write" {
+		t.Fatalf("mint %v %v", ids, perms)
 	}
 }

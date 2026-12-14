@@ -3,6 +3,7 @@ package policy
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
 )
@@ -37,6 +38,11 @@ func RolesJSON(b *Bundle) ([]byte, error) {
 			events = []string{}
 		}
 		out.Roles = append(out.Roles, roleEntry{Role: r, AppName: b.Owner.Login + "-" + r, Permissions: perms, Events: events})
+	}
+	if _, ok := b.Policies[RoleInstaller]; ok {
+		// Key slots only: the installer App has no manifest and no events.
+		out.Roles = append(out.Roles, roleEntry{Role: RoleInstaller, AppName: b.Owner.Login + "-" + RoleInstaller, Permissions: InstallerPermissions(), Events: []string{}})
+		slices.SortFunc(out.Roles, func(a, c roleEntry) int { return strings.Compare(a.Role, c.Role) })
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

@@ -13,3 +13,5 @@ onboarding_agent:
     gcp_service_account: agent@p.iam.gserviceaccount.com
 custody:
   gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker
+# Repositories an installer install never reaches through owner-repositories rules (PLACEHOLDER: org-config, deploy).
+control_repository_ids: [2000001]
