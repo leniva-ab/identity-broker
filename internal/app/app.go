@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/exchange"
@@ -24,11 +25,13 @@ type SlotCreator interface{ Create(keyRef string) }
 // Adapters are the ports a broker mode runs on.
 type Adapters struct {
 	Verifier core.IdentityVerifier
-	Custody  core.KeyCustody
-	Store    core.StateStore
-	Audit    core.AuditLog
-	SCM      core.SCM
-	Secrets  core.SecretStore
+	// Agent verifies the onboarding agent's cloud identity (onboarding mode).
+	Agent   agentid.Verifier
+	Custody core.KeyCustody
+	Store   core.StateStore
+	Audit   core.AuditLog
+	SCM     core.SCM
+	Secrets core.SecretStore
 	// Slots is optional.
 	Slots SlotCreator
 	// Logger takes the operational log of every service; nil drops it.
@@ -81,8 +84,8 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 			}
 		}
 		hs.Onboarding = onboarding.New(onboarding.Deps{
-			Verifier: ad.Verifier, Bundles: b.ByOwner, Config: cfg, Custody: ad.Custody, Store: ad.Store,
-			Audit: ad.Audit, SCM: ad.SCM, Secrets: ad.Secrets, Logger: ad.Logger,
+			Verifier: ad.Verifier, Agent: ad.Agent, Bundles: b.ByOwner, Config: cfg, Custody: ad.Custody,
+			Store: ad.Store, Audit: ad.Audit, SCM: ad.SCM, Secrets: ad.Secrets, Logger: ad.Logger,
 		})
 	}
 	if cfg.Mode == "exchange" || cfg.Mode == "combined" {

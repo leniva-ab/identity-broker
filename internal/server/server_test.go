@@ -13,6 +13,7 @@ import (
 
 	"github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/onboarding"
 	"github.com/leniva-ab/identity-broker/internal/server"
 )
 
@@ -40,6 +41,9 @@ type fakeOnboard struct {
 	gotCode  string
 	gotState string
 	promotes int
+	claim    onboarding.ClaimResponse
+	gotTok   string
+	gotRes   onboarding.ResultRequest
 }
 
 func (f *fakeOnboard) Start(_ context.Context, raw, role string, rotate bool) (string, *core.BrokerError) {
@@ -61,6 +65,16 @@ func (f *fakeOnboard) PageCSP() string { return "default-src 'none'; form-action
 
 func (f *fakeOnboard) Callback(_ context.Context, code, state string) *core.BrokerError {
 	f.gotCode, f.gotState = code, state
+	return f.be
+}
+
+func (f *fakeOnboard) Claim(_ context.Context, tok, state string) (onboarding.ClaimResponse, *core.BrokerError) {
+	f.gotTok, f.gotState = tok, state
+	return f.claim, f.be
+}
+
+func (f *fakeOnboard) Result(_ context.Context, tok string, r onboarding.ResultRequest) *core.BrokerError {
+	f.gotTok, f.gotRes = tok, r
 	return f.be
 }
 
@@ -93,6 +107,11 @@ func TestRoutesPerMode(t *testing.T) {
 		{"exchange", "GET", "/healthz", 200, ""},
 		{"exchange", "POST", "/v1/apps/onboarding", 404, ""},
 		{"exchange", "GET", "/v1/apps/callback", 404, ""},
+		{"exchange", "POST", "/v1/apps/onboarding/claim", 404, ""},
+		{"exchange", "POST", "/v1/apps/onboarding/result", 404, ""},
+		{"onboarding", "POST", "/v1/apps/onboarding/claim", 200, ""},
+		{"onboarding", "POST", "/v1/apps/onboarding/result", 200, ""},
+		{"combined", "POST", "/v1/apps/onboarding/claim", 200, ""},
 		{"exchange", "GET", "/nope", 404, ""},
 		{"onboarding", "POST", "/v1/apps/onboarding", 200, ""},
 		{"onboarding", "GET", "/v1/apps/onboarding/st1", 200, ""},
@@ -116,6 +135,12 @@ func TestRoutesPerMode(t *testing.T) {
 		if c.path == "/v1/apps/onboarding" {
 			body = `{"role":"release"}`
 		}
+		if strings.HasSuffix(c.path, "/claim") {
+			body = `{"state":"s"}`
+		}
+		if strings.HasSuffix(c.path, "/result") {
+			body = `{"state":"s","outcome":"imported"}`
+		}
 		w := do(server.New(c.mode, h), c.method, c.path, body, bearer)
 		if w.Code != c.want {
 			t.Errorf("%s %s %s: %d want %d", c.mode, c.method, c.path, w.Code, c.want)
@@ -136,6 +161,8 @@ func TestNilHandlersAre503(t *testing.T) {
 		{"onboarding", "POST", "/v1/apps/onboarding"},
 		{"onboarding", "GET", "/v1/apps/onboarding/s"},
 		{"onboarding", "GET", "/v1/apps/callback?code=a&state=b"},
+		{"onboarding", "POST", "/v1/apps/onboarding/claim"},
+		{"onboarding", "POST", "/v1/apps/onboarding/result"},
 	} {
 		w := do(server.New(c.mode, server.Handlers{}), c.method, c.path, `{"role":"r"}`, bearer)
 		if w.Code != 503 || w.Body.String() != `{"reason":"STORE_UNAVAILABLE","audit_id":""}`+"\n" {
@@ -354,6 +381,45 @@ func TestOnboarding(t *testing.T) {
 	fo.be.AuditID = "a1"
 	w = do(h, "GET", "/v1/apps/callback?code=c&state=s", "", nil)
 	if w.Code != 409 || w.Body.String() != `{"reason":"ALREADY_ONBOARDED","audit_id":"a1"}`+"\n" {
+		t.Fatalf("%d %q", w.Code, w.Body)
+	}
+}
+
+func TestAgentClaimAndResult(t *testing.T) {
+	fo := &fakeOnboard{claim: onboarding.ClaimResponse{
+		OwnerID: 9, OwnerLogin: "acme", Role: "installer", Rotate: true, KeyRef: "k", SecretName: "k-webhook",
+		Permissions: core.Permissions{"contents": "read"}, Events: []string{"push"}, Enterprise: "ent",
+	}}
+	h := server.New("onboarding", server.Handlers{Onboarding: fo})
+
+	w := do(h, "POST", "/v1/apps/onboarding/claim", `{"state":"s1"}`, map[string]string{"Authorization": "Bearer agent.tok"})
+	want := `{"owner_id":9,"owner_login":"acme","role":"installer","rotate":true,"key_ref":"k","secret_name":"k-webhook",` +
+		`"permissions":{"contents":"read"},"events":["push"],"enterprise":"ent"}` + "\n"
+	if w.Code != 200 || w.Body.String() != want || fo.gotTok != "agent.tok" || fo.gotState != "s1" {
+		t.Fatalf("claim %d %q tok=%q state=%q", w.Code, w.Body, fo.gotTok, fo.gotState)
+	}
+
+	w = do(h, "POST", "/v1/apps/onboarding/result", `{"state":"s1","app_id":5,"client_id":"c","slug":"a-b","outcome":"imported"}`, map[string]string{"Authorization": "Bearer agent.tok"})
+	if w.Code != 200 || w.Body.String() != `{"status":"ok"}`+"\n" ||
+		fo.gotRes != (onboarding.ResultRequest{State: "s1", AppID: 5, ClientID: "c", Slug: "a-b", Outcome: "imported"}) {
+		t.Fatalf("result %d %q %+v", w.Code, w.Body, fo.gotRes)
+	}
+
+	for _, path := range []string{"/v1/apps/onboarding/claim", "/v1/apps/onboarding/result"} {
+		if w := do(h, "POST", path, `{"state":"s1","outcome":"imported"}`, nil); w.Code != 403 || !strings.Contains(w.Body.String(), "AGENT_IDENTITY_INVALID") {
+			t.Errorf("%s without bearer: %d %q", path, w.Code, w.Body)
+		}
+		for _, body := range []string{``, `{}`, `{"state":"s","x":1}`, `{"state":"s"} {}`} {
+			if w := do(h, "POST", path, body, bearer); w.Code != 400 {
+				t.Errorf("%s body %q: %d", path, body, w.Code)
+			}
+		}
+	}
+
+	fo.be = core.Deny(403, core.ReasonAgentIdentityInvalid)
+	fo.be.AuditID = "a2"
+	w = do(h, "POST", "/v1/apps/onboarding/claim", `{"state":"s"}`, bearer)
+	if w.Code != 403 || w.Body.String() != `{"reason":"AGENT_IDENTITY_INVALID","audit_id":"a2"}`+"\n" {
 		t.Fatalf("%d %q", w.Code, w.Body)
 	}
 }

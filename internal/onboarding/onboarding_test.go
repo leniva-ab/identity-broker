@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
@@ -45,6 +46,8 @@ const (
 	anchorWF  = "leniva-ab/infra/.github/workflows/onboard.yml@refs/heads/main"
 	anchorEnv = "onboarding"
 	policyRep = int64(1000001)
+	agentURL  = "https://agent.example.test"
+	agentSA   = "agent@p.iam.gserviceaccount.com"
 )
 
 var epoch = time.Now().Truncate(time.Second)
@@ -186,7 +189,7 @@ func (f *fx) build() {
 		HTTPClient: http.DefaultClient, Now: func() time.Time { return f.now },
 	})
 	f.svc = onboarding.New(onboarding.Deps{
-		Verifier: v, Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
+		Verifier: v, Agent: agentid.NewFake(v), Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
 		Custody: f.custo, Store: f.stateStore(), Audit: f.au, SCM: f.scm, Secrets: f.secrets(),
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
@@ -1039,7 +1042,7 @@ func TestPageManifest(t *testing.T) {
 			}
 			doc := pageManifest(t, page)
 			src := f.bundle.Manifests[tc.role]
-			if doc.Name != "leniva-ab-"+tc.role || doc.URL != publicURL || doc.RedirectURL != publicURL+"/v1/apps/callback" || doc.Public {
+			if doc.Name != "leniva-ab-"+tc.role || doc.URL != publicURL || doc.RedirectURL != agentURL+"/callback" || doc.Public {
 				t.Fatalf("manifest %+v", doc)
 			}
 			if !mapsEqual(doc.DefaultPermissions, src.DefaultPermissions) || !slices.Equal(doc.DefaultEvents, src.DefaultEvents) {

@@ -74,6 +74,8 @@ type Server struct {
 	rules      map[string][]string
 	checks     map[string][]core.CheckRun
 	convs      map[string]core.Conversion
+	apps       map[string]core.AppInfo
+	reportAs   map[int64]int64
 	rulesets   map[string][]core.BypassActor
 	deploys    map[string]core.Deployment
 	branches   map[string]string
@@ -104,7 +106,7 @@ func NewStandalone(url string) *Server {
 	return &Server{
 		URL: url, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
 		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
-		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{},
+		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{}, apps: map[string]core.AppInfo{}, reportAs: map[int64]int64{},
 		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, branches: map[string]string{}, runs: map[string]int64{}, tokens: map[string]*issued{},
 		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
 	}
@@ -178,6 +180,20 @@ func (s *Server) SetConversion(code string, c core.Conversion) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.convs[code] = c
+}
+
+// SetApp makes GET /apps/{slug} publish info.
+func (s *Server) SetApp(slug string, info core.AppInfo) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps[slug] = info
+}
+
+// ReportAppAs makes GET /app answer id for a JWT of App appID, as if its key belonged to another App.
+func (s *Server) ReportAppAs(appID, id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reportAs[appID] = id
 }
 
 // SetBranch sets the head commit the branches API serves; the SHA is served as given.
@@ -310,6 +326,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("GET /orgs/{org}/rulesets/{id}", s.instAuth(s.orgRuleset))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/rulesets/{id}", s.instAuth(s.repoRuleset))
 	mux.HandleFunc("POST /app-manifests/{code}/conversions", s.convert)
+	mux.HandleFunc("GET /apps/{slug}", s.getApp)
+	mux.HandleFunc("GET /app", s.appAuth(s.currentApp))
 	mux.ServeHTTP(w, r)
 }
 
@@ -727,4 +745,27 @@ func (s *Server) convert(w http.ResponseWriter, r *http.Request) {
 		"owner":       map[string]any{"id": c.OwnerID, "login": c.OwnerLogin},
 		"permissions": c.Permissions, "events": c.Events,
 	})
+}
+
+func (s *Server) getApp(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	a, ok := s.apps[r.PathValue("slug")]
+	s.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": a.ID, "owner": map[string]any{"id": a.OwnerID}, "permissions": a.Permissions, "events": a.Events,
+	})
+}
+
+func (s *Server) currentApp(w http.ResponseWriter, r *http.Request) {
+	id, _ := r.Context().Value(appCtxKey{}).(int64)
+	s.mu.Lock()
+	if other, ok := s.reportAs[id]; ok {
+		id = other
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }

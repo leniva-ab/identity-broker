@@ -25,6 +25,9 @@ const (
 	ReasonSCMUnavailable          Reason = "SCM_UNAVAILABLE"
 	ReasonStoreUnavailable        Reason = "STORE_UNAVAILABLE"
 	ReasonAuditUnavailable        Reason = "AUDIT_UNAVAILABLE"
+	ReasonAgentIdentityInvalid    Reason = "AGENT_IDENTITY_INVALID"
+	ReasonManifestMismatch        Reason = "MANIFEST_MISMATCH"
+	ReasonKeyAppMismatch          Reason = "KEY_APP_MISMATCH"
 )
 
 // AllReasons lists every declared reason.
@@ -35,6 +38,7 @@ func AllReasons() []Reason {
 		ReasonOwnerNotTrusted, ReasonNoMatchingRule, ReasonScopeExceedsPolicy,
 		ReasonAlreadyOnboarded, ReasonKMSUnavailable, ReasonSCMUnavailable,
 		ReasonStoreUnavailable, ReasonAuditUnavailable,
+		ReasonAgentIdentityInvalid, ReasonManifestMismatch, ReasonKeyAppMismatch,
 	}
 }
 
@@ -71,3 +75,6 @@ func (e *BrokerError) Unwrap() error { return e.Err }
 
 // ErrNotFound is wrapped by adapters when a named item does not exist.
 var ErrNotFound = errors.New("not found")
+
+// ErrUnauthorized is wrapped by adapters when the platform refuses the credential presented.
+var ErrUnauthorized = errors.New("unauthorized")

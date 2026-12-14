@@ -39,8 +39,9 @@ type hookDoc struct {
 	Active bool   `json:"active"`
 }
 
-// buildManifest returns the bundle manifest of role with the fields the broker owns overridden.
-func buildManifest(m policy.Manifest, name, role, publicURL, webhookURL string) manifestDoc {
+// buildManifest returns the bundle manifest of role with the fields the broker owns overridden;
+// GitHub redirects the admin to the owner's agent, which holds the code and the key.
+func buildManifest(m policy.Manifest, name, role, publicURL, agentURL, webhookURL string) manifestDoc {
 	perms := make(map[string]string, len(m.DefaultPermissions))
 	for k, v := range m.DefaultPermissions {
 		perms[k] = v
@@ -50,7 +51,7 @@ func buildManifest(m policy.Manifest, name, role, publicURL, webhookURL string) 
 		webhookURL = publicURL + "/v1/webhooks/github"
 	}
 	return manifestDoc{
-		Name: name, URL: publicURL, RedirectURL: publicURL + "/v1/apps/callback",
+		Name: name, URL: publicURL, RedirectURL: strings.TrimRight(agentURL, "/") + "/callback",
 		Description: m.Description, Public: false, DefaultPermissions: perms, DefaultEvents: events,
 		HookAttributes: hookDoc{URL: webhookURL, Active: policy.WebhookRole(role)},
 	}

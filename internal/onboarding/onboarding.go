@@ -1,5 +1,5 @@
-// Package onboarding creates GitHub Apps through the manifest flow and imports each App's
-// private key straight into custody (SPEC §7).
+// Package onboarding creates GitHub Apps through the manifest flow and verifies what the
+// owner's onboarding agent reports; the key never reaches the broker (SPEC §7).
 package onboarding
 
 import (
@@ -13,10 +13,12 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/config"
 	"github.com/leniva-ab/identity-broker/internal/core"
 	"github.com/leniva-ab/identity-broker/internal/oplog"
@@ -29,6 +31,10 @@ const (
 	nextSuffix = "-next"
 	// slotKind namespaces the reservations that serialise callbacks into one custody slot.
 	slotKind = "onboarding-slot"
+	// installerRole is the enterprise-owned App whose key the owner uploads instead of a manifest flow.
+	installerRole = "installer"
+	// claimedPrefix namespaces the states a claim moved aside until their one result.
+	claimedPrefix = "claimed/"
 	// maxJTILen bounds what a token can make the replay store keep.
 	maxJTILen = 256
 )
@@ -36,15 +42,17 @@ const (
 // Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
 type Deps struct {
 	Verifier core.IdentityVerifier
-	Bundles  map[int64]*policy.Bundle
-	Config   *config.Config
-	Custody  core.KeyCustody
-	Store    core.StateStore
-	Audit    core.AuditLog
-	SCM      core.SCM
-	Secrets  core.SecretStore
-	Now      func() time.Time
-	NewID    func() string
+	// Agent verifies the cloud identity of the owner's onboarding agent; nil refuses every agent.
+	Agent   agentid.Verifier
+	Bundles map[int64]*policy.Bundle
+	Config  *config.Config
+	Custody core.KeyCustody
+	Store   core.StateStore
+	Audit   core.AuditLog
+	SCM     core.SCM
+	Secrets core.SecretStore
+	Now     func() time.Time
+	NewID   func() string
 	// Logger takes operational log lines; nil drops them.
 	Logger *slog.Logger
 }
@@ -156,6 +164,12 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		be.AuditID = s.auditDeny(ctx, be, role, owner, c.cl)
 		return "", be
 	}
+	agent := c.bundle.Owner.OnboardingAgent
+	if agent == nil {
+		be := core.Deny(400, core.ReasonBadRequest)
+		be.Matcher = "agent"
+		return deny(be)
+	}
 
 	keyRef, be := s.chooseKeyRef(ctx, c.bundle, owner, role, rotate)
 	if be != nil {
@@ -183,6 +197,10 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 		ae.AuditID = rec.ID
 		return "", ae
+	}
+	if role == installerRole {
+		// The enterprise-owned installer App is created by hand; its key goes to the agent's import page.
+		return strings.TrimRight(agent.URL, "/") + "/import?state=" + url.QueryEscape(state), nil
 	}
 	return s.publicURL() + "/v1/apps/onboarding/" + state, nil
 }
@@ -314,11 +332,11 @@ func (s *Service) Page(ctx context.Context, state string) ([]byte, *core.BrokerE
 		be.AuditID = s.auditDeny(ctx, be, role, owner, nil)
 		return nil, be
 	}
-	st, ok, err := s.d.Store.PeekOnboardingState(ctx, state, s.d.Now())
+	st, ok, err := s.peekState(ctx, state)
 	if err != nil {
 		return deny(unavailable(err, core.ReasonStoreUnavailable), 0, "")
 	}
-	if !ok {
+	if !ok || st.Role == installerRole {
 		return deny(core.Deny(400, core.ReasonBadRequest), 0, "")
 	}
 	bundle := s.d.Bundles[st.OwnerID]
@@ -334,9 +352,14 @@ func (s *Service) Page(ctx context.Context, state string) ([]byte, *core.BrokerE
 	if !ok {
 		return deny(core.Deny(400, core.ReasonUnknownRole), st.OwnerID, st.Role)
 	}
+	if bundle.Owner.OnboardingAgent == nil {
+		be := core.Deny(400, core.ReasonBadRequest)
+		be.Matcher = "agent"
+		return deny(be, st.OwnerID, st.Role)
+	}
 	page, err := renderPage(
 		appsNewURL(s.web(), oc.Kind, oc.Login, state),
-		buildManifest(m, appName(oc.Login, st), st.Role, s.publicURL(), s.d.Config.WebhookURL),
+		buildManifest(m, appName(oc.Login, st), st.Role, s.publicURL(), bundle.Owner.OnboardingAgent.URL, s.d.Config.WebhookURL),
 	)
 	if err != nil {
 		return deny(core.Deny(503, core.ReasonStoreUnavailable).WithErr(err), st.OwnerID, st.Role)
@@ -358,6 +381,9 @@ func appName(login string, st core.OnboardingState) string {
 // that was asked for and imports its private key. The state is consumed first, so a code
 // cannot be replayed against the same state.
 func (s *Service) Callback(ctx context.Context, code, state string) *core.BrokerError {
+	if strings.Contains(state, "/") {
+		return s.failCallback(ctx, core.Deny(400, core.ReasonBadRequest), core.OnboardingState{}, 0)
+	}
 	now := s.d.Now()
 	st, ok, err := s.d.Store.ConsumeOnboardingState(ctx, state, now)
 	if err != nil {

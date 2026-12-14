@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/app"
 	"github.com/leniva-ab/identity-broker/internal/config"
 	idgithub "github.com/leniva-ab/identity-broker/internal/identity/github"
@@ -74,6 +75,14 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
 		HTTPClient: app.HTTPClient(app.DefaultHTTPTimeout),
 	})
+	switch cfg.Cloud {
+	case "gcp":
+		ad.Agent = agentid.NewGCP(cfg.PublicURL)
+	case "aws":
+		ad.Agent = agentid.NewAWS(cfg.PublicURL, app.HTTPClient(app.DefaultHTTPTimeout))
+	case "local":
+		ad.Agent = agentid.NewFake(ad.Verifier)
+	}
 	ad.Logger = oplog.New(stderr)
 	ad.SCM = scmgithub.New(cfg.GitHubAPI, app.HTTPClient(app.DefaultHTTPTimeout))
 	return app.Build(cfg, bundles, ad, version), nil

@@ -41,12 +41,14 @@ func (r *Recorder) add(to, key string) {
 var Keys = []string{
 	"audit.write",
 	"ghapi.answer_deployment",
+	"ghapi.app_id_for_jwt",
 	"ghapi.approve",
 	"ghapi.auto_merge",
 	"ghapi.branch_head",
 	"ghapi.check_runs",
 	"ghapi.convert_manifest",
 	"ghapi.find_installation",
+	"ghapi.get_app",
 	"ghapi.get_deployment",
 	"ghapi.get_org_ruleset",
 	"ghapi.get_pr",
@@ -227,6 +229,16 @@ func (w scm) MintToken(ctx context.Context, appJWT string, installationID int64,
 func (w scm) RevokeToken(ctx context.Context, token string) error {
 	w.r.add("ghapi", "ghapi.revoke")
 	return w.in.RevokeToken(ctx, token)
+}
+
+func (w scm) GetApp(ctx context.Context, slug string) (core.AppInfo, error) {
+	w.r.add("ghapi", "ghapi.get_app")
+	return w.in.GetApp(ctx, slug)
+}
+
+func (w scm) AppIDForJWT(ctx context.Context, appJWT string) (int64, error) {
+	w.r.add("ghapi", "ghapi.app_id_for_jwt")
+	return w.in.AppIDForJWT(ctx, appJWT)
 }
 
 func (w scm) GetPullRequest(ctx context.Context, token, repo string, number int) (core.PullRequest, error) {

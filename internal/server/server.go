@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/leniva-ab/identity-broker/internal/core"
+	"github.com/leniva-ab/identity-broker/internal/onboarding"
 )
 
 const (
@@ -36,6 +37,9 @@ type Onboarder interface {
 	// PageCSP is the Content-Security-Policy the server sets on the page Page returns.
 	PageCSP() string
 	Callback(ctx context.Context, code, state string) *core.BrokerError
+	// Claim and Result take the onboarding agent's cloud identity token.
+	Claim(ctx context.Context, agentToken, state string) (onboarding.ClaimResponse, *core.BrokerError)
+	Result(ctx context.Context, agentToken string, r onboarding.ResultRequest) *core.BrokerError
 }
 
 // Handlers are the collaborators behind the routes. A nil handler answers 503.
@@ -75,6 +79,8 @@ func New(mode string, h Handlers) http.Handler {
 		mux.HandleFunc("POST /v1/apps/onboarding", s.onboardStart)
 		mux.HandleFunc("GET /v1/apps/onboarding/{state}", s.onboardPage)
 		mux.HandleFunc("GET /v1/apps/callback", s.onboardCallback)
+		mux.HandleFunc("POST /v1/apps/onboarding/claim", s.onboardClaim)
+		mux.HandleFunc("POST /v1/apps/onboarding/result", s.onboardResult)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -308,4 +314,78 @@ func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHTML(w, []byte("<!doctype html><title>ibroker</title><p>App registered.</p>"), lockedDownCSP)
+}
+
+func (s *srv) onboardClaim(w http.ResponseWriter, r *http.Request) {
+	if s.h.Onboarding == nil {
+		unavailable(w)
+		return
+	}
+	raw, ok := bearer(r)
+	if !ok {
+		s.reject(w, r, http.StatusForbidden, core.ReasonAgentIdentityInvalid, "bearer")
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if !decodeStrict(w, r, maxOnboardBody, &body) || body.State == "" {
+		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
+		return
+	}
+	c, be := s.h.Onboarding.Claim(r.Context(), raw, body.State)
+	if be != nil {
+		fail(w, be)
+		return
+	}
+	perms, events := map[string]string(c.Permissions), c.Events
+	if perms == nil {
+		perms = map[string]string{}
+	}
+	if events == nil {
+		events = []string{}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		OwnerID     int64             `json:"owner_id"`
+		OwnerLogin  string            `json:"owner_login"`
+		Role        string            `json:"role"`
+		Rotate      bool              `json:"rotate"`
+		KeyRef      string            `json:"key_ref"`
+		SecretName  string            `json:"secret_name"`
+		Permissions map[string]string `json:"permissions"`
+		Events      []string          `json:"events"`
+		Enterprise  string            `json:"enterprise"`
+	}{c.OwnerID, c.OwnerLogin, c.Role, c.Rotate, c.KeyRef, c.SecretName, perms, events, c.Enterprise})
+}
+
+func (s *srv) onboardResult(w http.ResponseWriter, r *http.Request) {
+	if s.h.Onboarding == nil {
+		unavailable(w)
+		return
+	}
+	raw, ok := bearer(r)
+	if !ok {
+		s.reject(w, r, http.StatusForbidden, core.ReasonAgentIdentityInvalid, "bearer")
+		return
+	}
+	var body struct {
+		State    string `json:"state"`
+		AppID    int64  `json:"app_id"`
+		ClientID string `json:"client_id"`
+		Slug     string `json:"slug"`
+		Outcome  string `json:"outcome"`
+	}
+	if !decodeStrict(w, r, maxOnboardBody, &body) || body.State == "" || body.Outcome == "" {
+		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
+		return
+	}
+	if be := s.h.Onboarding.Result(r.Context(), raw, onboarding.ResultRequest{
+		State: body.State, AppID: body.AppID, ClientID: body.ClientID, Slug: body.Slug, Outcome: body.Outcome,
+	}); be != nil {
+		fail(w, be)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Status string `json:"status"`
+	}{"ok"})
 }

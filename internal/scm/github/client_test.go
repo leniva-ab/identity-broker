@@ -379,3 +379,40 @@ func TestConvertManifest(t *testing.T) {
 		t.Fatal("code reuse should fail")
 	}
 }
+
+func TestGetApp(t *testing.T) {
+	e := setup(t)
+	want := core.AppInfo{ID: 7, OwnerID: 10, Permissions: core.Permissions{"contents": "read"}, Events: []string{"push"}}
+	e.fake.SetApp("acme-release", want)
+	got, err := e.c.GetApp(context.Background(), "acme-release")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if _, err := e.c.GetApp(context.Background(), "nope"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("missing app: %v", err)
+	}
+	if _, err := e.c.GetApp(context.Background(), ""); err == nil {
+		t.Fatal("empty slug accepted")
+	}
+	for _, r := range e.fake.Requests() {
+		if r.Path == "/apps/acme-release" {
+			return
+		}
+	}
+	t.Fatal("no request to /apps/acme-release")
+}
+
+func TestAppIDForJWT(t *testing.T) {
+	e := setup(t)
+	id, err := e.c.AppIDForJWT(context.Background(), e.jwt)
+	if err != nil || id != appID {
+		t.Fatalf("id=%d err=%v", id, err)
+	}
+	e.fake.ReportAppAs(appID, 123)
+	if id, err := e.c.AppIDForJWT(context.Background(), e.jwt); err != nil || id != 123 {
+		t.Fatalf("reported id=%d err=%v", id, err)
+	}
+	if _, err := e.c.AppIDForJWT(context.Background(), "bad.jwt.token"); !errors.Is(err, core.ErrUnauthorized) {
+		t.Fatalf("bad jwt: %v", err)
+	}
+}
