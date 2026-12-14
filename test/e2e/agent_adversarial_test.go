@@ -141,9 +141,12 @@ func runAgentAdversarial(t *testing.T) {
 			"another service account": "intruder@e2e.iam.gserviceaccount.com",
 			"an AWS role":             "arn:aws:iam::123456789012:role/intruder",
 		} {
-			e.wantDeny(e.agentCall(sub, "/v1/apps/onboarding/claim", map[string]string{"state": state}), 403, "AGENT_IDENTITY_INVALID")
-			t.Log(name)
+			t.Run(name, func(t *testing.T) {
+				e.t = t
+				e.wantDeny(e.agentCall(sub, "/v1/apps/onboarding/claim", map[string]string{"state": state}), 403, "AGENT_IDENTITY_INVALID")
+			})
 		}
+		e.t = t
 		bad := e.do("POST", e.onb.URL+"/v1/apps/onboarding/claim", map[string]string{"Authorization": "Bearer not-a-token"}, []byte(`{"state":"`+state+`"}`))
 		e.wantDeny(bad, 403, "AGENT_IDENTITY_INVALID")
 

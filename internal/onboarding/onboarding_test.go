@@ -79,8 +79,10 @@ type fx struct {
 	bundle *policy.Bundle
 	cfg    *config.Config
 	scm    core.SCM
-	svc    *onboarding.Service
-	seq    atomic.Int64
+	// store replaces the state store the service sees.
+	store core.StateStore
+	svc   *onboarding.Service
+	seq   atomic.Int64
 }
 
 func newFx(t *testing.T) *fx {
@@ -111,6 +113,13 @@ func newFx(t *testing.T) *fx {
 	return f
 }
 
+func (f *fx) stateStore() core.StateStore {
+	if f.store != nil {
+		return f.store
+	}
+	return f.st
+}
+
 func (f *fx) build() {
 	v := idgh.NewVerifier(idgh.VerifierOptions{
 		Issuer: f.iss.URL, Audience: audience, JWKSURL: f.iss.JWKSURL,
@@ -118,7 +127,7 @@ func (f *fx) build() {
 	})
 	f.svc = onboarding.New(onboarding.Deps{
 		Verifier: v, Agent: agentid.NewFake(v), Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
-		Custody: f.kc, Store: f.st, Audit: f.au, SCM: f.scm, Secrets: f.sec,
+		Custody: f.kc, Store: f.stateStore(), Audit: f.au, SCM: f.scm,
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
 			return "audit-" + strconv.FormatInt(f.seq.Add(1), 10)
@@ -758,5 +767,79 @@ func TestRotationRoleEndingInNextKeepsLiveKey(t *testing.T) {
 	st, ok, _ := f.st.PeekOnboardingState(ctx, state, f.now)
 	if !ok || st.KeyRef != live+"-next" {
 		t.Fatalf("rotation target %q, want %q", st.KeyRef, live+"-next")
+	}
+}
+
+// barrierStore holds the slot reservation of each result until two arrived, so both results
+// reach the slot at the same moment.
+type barrierStore struct {
+	core.StateStore
+	n       atomic.Int32
+	release chan struct{}
+}
+
+func (b *barrierStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
+	if kind == "onboarding-slot" {
+		if b.n.Add(1) == 2 {
+			close(b.release)
+		}
+		<-b.release
+	}
+	return b.StateStore.Reserve(ctx, kind, key, exp)
+}
+
+// Two results into one slot at the same moment: exactly one registers, the other gets 409 and
+// leaves the winner's registration alone (SPEC §7 step 9).
+func TestConcurrentResultsOneWinner(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	ref := f.emptySlot("release")
+	f.store = &barrierStore{StateStore: f.st, release: make(chan struct{})}
+	f.build()
+	s1, s2 := f.mustStart("release", false), f.mustStart("release", false)
+	for _, s := range []string{s1, s2} {
+		if _, be := f.claim(agentSA, s); be != nil {
+			t.Fatal(be)
+		}
+	}
+	k := newKey(t, 0)
+	req1 := f.imported("release", s1, 1100, k, ref)
+	// The second agent reports an App whose key is the one now in the slot.
+	m := f.bundle.Manifests["release"]
+	f.gh.TrustAppKey(1101, &k.PublicKey)
+	f.gh.SetApp(1101, core.AppInfo{ID: 1101, OwnerID: ownerID, Slug: "leniva-ab-release", ClientID: "Iv1.abc", Permissions: m.DefaultPermissions, Events: m.DefaultEvents})
+	req2 := onboarding.ResultRequest{State: s2, AppID: 1101, ClientID: "Iv1.abc", Slug: "leniva-ab-release", Outcome: "imported"}
+	// Tokens are made here: the fixture's claim counter is not safe for concurrent use.
+	tok1, tok2 := f.agentTok(agentSA), f.agentTok(agentSA)
+
+	res := make(chan *core.BrokerError, 2)
+	var wg sync.WaitGroup
+	for tok, req := range map[string]onboarding.ResultRequest{tok1: req1, tok2: req2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, be := f.svc.Result(ctx, tok, req)
+			res <- be
+		}()
+	}
+	wg.Wait()
+	close(res)
+	var wins, conflicts int
+	for be := range res {
+		switch {
+		case be == nil:
+			wins++
+		case be.Status == 409 && be.Reason == core.ReasonAlreadyOnboarded:
+			conflicts++
+		default:
+			t.Fatalf("unexpected result: %+v", be)
+		}
+	}
+	if wins != 1 || conflicts != 1 {
+		t.Fatalf("%d winners and %d conflicts, want 1 and 1", wins, conflicts)
+	}
+	reg, ok, _ := f.st.GetRegistration(ctx, ownerID, "release")
+	if !ok || reg.Status != "registered" || reg.KeyRef != ref || (reg.AppID != 1100 && reg.AppID != 1101) {
+		t.Fatalf("registration %+v", reg)
 	}
 }

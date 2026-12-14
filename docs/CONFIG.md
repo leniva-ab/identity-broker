@@ -74,6 +74,7 @@ All URLs must be `https`. Only `cloud: local` also accepts `http` on `127.0.0.1`
 | `IBROKER_ALLOW_LOCAL` | Must be exactly `1` to start with `cloud: local`. The broker prints a warning on start, writes each audit record as one JSON line to stderr, and loses all state on exit. |
 | `IBROKER_ALLOW_EMULATOR` | Must be exactly `1` to use an emulator: a `*_EMULATOR_HOST` variable on GCP, `aws.endpoint` on AWS, or the GCP test fakes. |
 | `IBROKER_TEST_ONLY_GCP_FAKES` | Exactly `1` swaps KMS, Secret Manager and Logging for stand-ins on the Firestore emulator (compose tests only). It also needs `IBROKER_ALLOW_EMULATOR=1` and `FIRESTORE_EMULATOR_HOST`. Any other non-empty value is refused. |
+| `IBROKER_TEST_ONLY_AGENT_IDENTITY` | Exactly `1` makes the onboarding broker accept, and the agent send, a fake issuer's token as the agent's cloud identity (compose tests only). It needs `IBROKER_ALLOW_EMULATOR=1` and, on GCP, `IBROKER_TEST_ONLY_GCP_FAKES=1` with `FIRESTORE_EMULATOR_HOST`, on AWS `aws.endpoint`; it is refused with `cloud: local`. It prints a TEST ONLY warning on start. |
 
 Refused on purpose, so a production start cannot talk to an emulator or a stray credential chain:
 

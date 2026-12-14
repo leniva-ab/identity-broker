@@ -290,7 +290,7 @@ func (s *Service) register(ctx context.Context, st core.OnboardingState, reg cor
 }
 
 func (s *Service) stateRecord(st core.OnboardingState, state string, appID int64, decision string, reason core.Reason, event string) core.AuditRecord {
-	rec := s.callbackRecord(st, appID, decision, reason, event)
+	rec := s.auditRecord(st, appID, decision, reason, event)
 	rec.Detail["state"] = state
 	return rec
 }

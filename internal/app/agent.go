@@ -26,18 +26,37 @@ import (
 const testOnlyAgentIdentity = "IBROKER_TEST_ONLY_AGENT_IDENTITY"
 
 // FakeAgentIdentity reports whether the test-only agent identity is switched on. It refuses the
-// switch without the emulator opt-in, so a production start cannot take it by accident.
-func FakeAgentIdentity() (bool, error) {
+// switch unless the process already runs on emulators: gcp needs the test-only GCP fakes on a
+// Firestore emulator, aws needs aws.endpoint, and cloud local never needs it. It warns on stderr
+// when on, because with it the agent's identity check is only a fake issuer's token.
+func FakeAgentIdentity(cfg *config.Config, stderr io.Writer) (bool, error) {
 	switch os.Getenv(testOnlyAgentIdentity) {
 	case "":
 		return false, nil
 	case "1":
-		if os.Getenv("IBROKER_ALLOW_EMULATOR") != "1" {
-			return false, fmt.Errorf("%s is set; refusing to use a fake agent identity (set IBROKER_ALLOW_EMULATOR=1 to allow)", testOnlyAgentIdentity)
-		}
-		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be 1 or unset; refusing to start", testOnlyAgentIdentity)
 	}
-	return false, fmt.Errorf("%s must be 1 or unset; refusing to start", testOnlyAgentIdentity)
+	refuse := func(why string) (bool, error) {
+		return false, fmt.Errorf("%s is set; refusing to use a fake agent identity: %s", testOnlyAgentIdentity, why)
+	}
+	if os.Getenv("IBROKER_ALLOW_EMULATOR") != "1" {
+		return refuse("set IBROKER_ALLOW_EMULATOR=1 to allow")
+	}
+	switch cfg.Cloud {
+	case "gcp":
+		if os.Getenv(testOnlyGCPFakes) != "1" || os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+			return refuse(testOnlyGCPFakes + "=1 and FIRESTORE_EMULATOR_HOST are required on gcp")
+		}
+	case "aws":
+		if cfg.AWS.Endpoint == "" {
+			return refuse("aws.endpoint is required on aws")
+		}
+	default:
+		return refuse("only gcp and aws use it")
+	}
+	fmt.Fprintf(stderr, "warning: %s=1: the agent identity is a fake issuer's token. TEST ONLY - not for production\n", testOnlyAgentIdentity)
+	return true, nil
 }
 
 // BuildAgent returns the router of an onboarding agent (mode onboarding-agent). It holds no
@@ -49,7 +68,7 @@ func BuildAgent(ctx context.Context, cfg *config.Config, scm agent.SCM, stderr i
 		Config: agent.Config{OwnerID: a.OwnerID, BrokerURL: a.BrokerURL},
 		HTTP:   HTTPClient(DefaultHTTPTimeout), SCM: scm, Logger: oplog.New(stderr),
 	}
-	fakeID, err := FakeAgentIdentity()
+	fakeID, err := FakeAgentIdentity(cfg, stderr)
 	if err != nil {
 		return nil, err
 	}

@@ -78,7 +78,7 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
 		HTTPClient: app.HTTPClient(app.DefaultHTTPTimeout),
 	})
-	fakeID, err := app.FakeAgentIdentity()
+	fakeID, err := app.FakeAgentIdentity(cfg, stderr)
 	if err != nil {
 		return nil, err
 	}

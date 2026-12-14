@@ -477,9 +477,9 @@
       "why": "No App got registered for the role meanwhile. Otherwise 409 ALREADY_ONBOARDED, nothing registered.",
       "guard": {
         "threat": "Two concurrent onboardings overwrite each other",
-        "control": "Slot reserved and registration re-checked at the result",
+        "control": "Slot reserved and registration re-checked at the result (TestConcurrentResultsOneWinner in internal/onboarding)",
         "tests": [
-          "A-12"
+          "A-36"
         ]
       }
     },

@@ -92,4 +92,4 @@ See [site/README.md](site/README.md).
 
 ## Known limits
 
-- The test fakes (`IBROKER_TEST_ONLY_GCP_FAKES`, the in-memory custody of `cloud: local`) are compiled into the production image; they are refused at run time unless explicitly enabled. A build tag that leaves them out is not done yet.
+- The test fakes (`IBROKER_TEST_ONLY_GCP_FAKES`, `IBROKER_TEST_ONLY_AGENT_IDENTITY`, the in-memory custody of `cloud: local`) are compiled into the production image; they are refused at run time unless explicitly enabled. A build tag that leaves them out is not done yet.

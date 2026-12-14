@@ -53,7 +53,6 @@ type Deps struct {
 	Store   core.StateStore
 	Audit   core.AuditLog
 	SCM     core.SCM
-	Secrets core.SecretStore
 	Now     func() time.Time
 	NewID   func() string
 	// Logger takes operational log lines; nil drops them.
@@ -383,7 +382,7 @@ func appName(login string, st core.OnboardingState) string {
 	return name
 }
 
-func (s *Service) callbackRecord(st core.OnboardingState, appID int64, decision string, reason core.Reason, event string) core.AuditRecord {
+func (s *Service) auditRecord(st core.OnboardingState, appID int64, decision string, reason core.Reason, event string) core.AuditRecord {
 	rec := core.AuditRecord{
 		ID: s.d.NewID(), Time: s.d.Now(), Kind: "onboarding", Decision: decision, Reason: string(reason),
 		Role: st.Role, OwnerID: st.OwnerID,

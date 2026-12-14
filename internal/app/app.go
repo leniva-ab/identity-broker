@@ -92,7 +92,7 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 		}
 		hs.Onboarding = onboarding.New(onboarding.Deps{
 			Verifier: ad.Verifier, Agent: ad.Agent, Bundles: b.ByOwner, Config: cfg, Custody: ad.Custody,
-			Store: ad.Store, Audit: ad.Audit, SCM: ad.SCM, Secrets: ad.Secrets, Logger: ad.Logger,
+			Store: ad.Store, Audit: ad.Audit, SCM: ad.SCM, Logger: ad.Logger,
 		})
 	}
 	if cfg.Mode == "exchange" || cfg.Mode == "combined" {
