@@ -16,7 +16,7 @@ func TestTemplateLoadsAndCasesPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b.Policies) != 9 || len(b.Manifests) != 9 || len(b.Cases) != 9 {
+	if len(b.Policies) != 10 || len(b.Manifests) != 9 || len(b.Cases) != 10 {
 		t.Fatalf("policies=%d manifests=%d cases=%d", len(b.Policies), len(b.Manifests), len(b.Cases))
 	}
 	for _, r := range b.RunCases(time.Now()) {

@@ -24,6 +24,11 @@ func (f *fx) claim(sub, state string) (onboarding.ClaimResponse, *core.BrokerErr
 }
 
 func (f *fx) result(sub string, r onboarding.ResultRequest) *core.BrokerError {
+	_, be := f.resultFull(sub, r)
+	return be
+}
+
+func (f *fx) resultFull(sub string, r onboarding.ResultRequest) (onboarding.ResultResponse, *core.BrokerError) {
 	return f.svc.Result(context.Background(), f.agentTok(sub), r)
 }
 

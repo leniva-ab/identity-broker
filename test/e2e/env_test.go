@@ -292,7 +292,8 @@ func newEnv(t *testing.T, o opts) *env {
 		}
 	}
 	for _, role := range policy.Roles {
-		if o.skipOnboard || slices.Contains(o.disabled, role) {
+		// The installer App is created by hand and has no manifest flow.
+		if o.skipOnboard || role == "installer" || slices.Contains(o.disabled, role) {
 			continue
 		}
 		if res := e.onboard(role, nil); res.status != 200 {

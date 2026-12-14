@@ -79,6 +79,10 @@ func (rt *Router) alert(ctx context.Context, d delivery, kind string, extra map[
 func (rt *Router) checkBypassActors(ctx context.Context, d delivery, login string) {
 	apps := map[int64]bool{}
 	for _, role := range policy.Roles {
+		if role == policy.RoleInstaller {
+			// Not a role of roles.json, so org-config never lists it as a bypass actor.
+			continue
+		}
 		reg, found, err := rt.d.Store.GetRegistration(ctx, d.reg.OwnerID, role)
 		if err != nil {
 			rt.alert(ctx, d, "ruleset_unreadable", nil)

@@ -39,7 +39,7 @@ type Onboarder interface {
 	Callback(ctx context.Context, code, state string) *core.BrokerError
 	// Claim and Result take the onboarding agent's cloud identity token.
 	Claim(ctx context.Context, agentToken, state string) (onboarding.ClaimResponse, *core.BrokerError)
-	Result(ctx context.Context, agentToken string, r onboarding.ResultRequest) *core.BrokerError
+	Result(ctx context.Context, agentToken string, r onboarding.ResultRequest) (onboarding.ResultResponse, *core.BrokerError)
 }
 
 // Handlers are the collaborators behind the routes. A nil handler answers 503.
@@ -379,13 +379,20 @@ func (s *srv) onboardResult(w http.ResponseWriter, r *http.Request) {
 		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "body")
 		return
 	}
-	if be := s.h.Onboarding.Result(r.Context(), raw, onboarding.ResultRequest{
+	res, be := s.h.Onboarding.Result(r.Context(), raw, onboarding.ResultRequest{
 		State: body.State, AppID: body.AppID, ClientID: body.ClientID, Slug: body.Slug, Outcome: body.Outcome,
-	}); be != nil {
+	})
+	if be != nil {
 		fail(w, be)
 		return
 	}
+	repos := res.Repositories
+	if repos == nil {
+		repos = []string{}
+	}
 	writeJSON(w, http.StatusOK, struct {
-		Status string `json:"status"`
-	}{"ok"})
+		Status       string   `json:"status"`
+		InstallURL   string   `json:"install_url"`
+		Repositories []string `json:"repositories"`
+	}{"ok", res.InstallURL, repos})
 }

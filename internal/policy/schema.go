@@ -17,6 +17,8 @@ const (
 	TargetListed          = "listed"
 	TargetOwnerRepos      = "owner-repositories"
 	TargetEmptyRepository = "empty-repository"
+	// TargetEnterprise is the installer's target: the enterprise installation, not repositories.
+	TargetEnterprise = "enterprise"
 )
 
 type Owner struct {
@@ -96,7 +98,7 @@ func (t *Targets) UnmarshalYAML(n *yaml.Node) error {
 			return err
 		}
 		switch s {
-		case TargetSameRepository, TargetOwnerRepos, TargetEmptyRepository:
+		case TargetSameRepository, TargetOwnerRepos, TargetEmptyRepository, TargetEnterprise:
 			*t = Targets{Kind: s}
 			return nil
 		}

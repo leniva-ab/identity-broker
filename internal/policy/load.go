@@ -22,7 +22,25 @@ import (
 // Roles are the roles of SPEC §6.
 var Roles = []string{
 	"release", "deps-merge", "deps-approve", "pr-author", "reader",
-	"org-admin", "governance", "reporter", "deploy-gate",
+	"org-admin", "governance", "reporter", "deploy-gate", "installer",
+}
+
+// RoleInstaller is the enterprise-owned App created by hand (SPEC §8.2): it has no manifest.
+const RoleInstaller = "installer"
+
+// installerPermissions is the fixed permission set of the installer App, in place of a manifest.
+var installerPermissions = core.Permissions{
+	"enterprise_organization_installations":             "write",
+	"enterprise_organization_installation_repositories": "write",
+}
+
+// InstallerPermissions returns a copy of the installer App's fixed permission set.
+func InstallerPermissions() core.Permissions {
+	out := make(core.Permissions, len(installerPermissions))
+	for k, v := range installerPermissions {
+		out[k] = v
+	}
+	return out
 }
 
 // inBrokerRoles are decided inside the broker and never matched against OIDC claims.
@@ -34,10 +52,11 @@ var webhookRoles = map[string]bool{"deps-approve": true, "deploy-gate": true, "o
 func WebhookRole(role string) bool { return webhookRoles[role] }
 
 // workflowRefRoles must pin job_workflow_ref in every rule.
-var workflowRefRoles = map[string]bool{"release": true, "pr-author": true, "org-admin": true, "governance": true, "reporter": true}
+var workflowRefRoles = map[string]bool{"release": true, "pr-author": true, "org-admin": true, "governance": true, "reporter": true, RoleInstaller: true}
 
-// optionalPolicies may be absent: deps-merge acts on deps-approve's targets.
-var optionalPolicies = map[string]bool{"deps-merge": true}
+// optionalPolicies may be absent: deps-merge acts on deps-approve's targets, and the installer
+// exists only on Enterprise Cloud.
+var optionalPolicies = map[string]bool{"deps-merge": true, RoleInstaller: true}
 
 var knownMatchers = map[string]bool{
 	"repository_id": true, "ref": true, "protected_ref": true, "job_workflow_ref": true,
@@ -184,6 +203,9 @@ func LoadFS(fsys fs.FS) (*Bundle, error) {
 		if !isRole(role) {
 			return nil, fmt.Errorf("apps/%s: unknown role %q", n, role)
 		}
+		if role == RoleInstaller {
+			return nil, fmt.Errorf("apps/%s: role installer has no manifest", n)
+		}
 		data, err := l.read("apps/" + n)
 		if err != nil {
 			return nil, err
@@ -198,7 +220,7 @@ func LoadFS(fsys fs.FS) (*Bundle, error) {
 		b.Manifests[role] = m
 	}
 	for role := range b.Policies {
-		if _, ok := b.Manifests[role]; !ok {
+		if _, ok := b.Manifests[role]; !ok && role != RoleInstaller {
 			return nil, fmt.Errorf("apps/%s.yaml: manifest is missing", role)
 		}
 	}
@@ -409,9 +431,13 @@ func validateRule(role string, r Rule, owner Owner, m Manifest) error {
 	if err := validPerms(r.Permissions); err != nil {
 		return err
 	}
+	ceiling, what := m.DefaultPermissions, "the app manifest"
+	if role == RoleInstaller {
+		ceiling, what = installerPermissions, "the installer permission set"
+	}
 	for name, lvl := range r.Permissions {
-		if permLevel[m.DefaultPermissions[name]] < permLevel[lvl] {
-			return fmt.Errorf("permission %s: %s exceeds the app manifest", name, lvl)
+		if permLevel[ceiling[name]] < permLevel[lvl] {
+			return fmt.Errorf("permission %s: %s exceeds %s", name, lvl, what)
 		}
 	}
 	if role == "deploy-gate" {
@@ -425,8 +451,14 @@ func validateRule(role string, r Rule, owner Owner, m Manifest) error {
 }
 
 func validateTargets(role string, t Targets) error {
+	if t.Kind == TargetEnterprise && role != RoleInstaller {
+		return errors.New("targets enterprise is only allowed for the installer role")
+	}
+	if role == RoleInstaller && t.Kind != TargetEnterprise {
+		return errors.New("targets enterprise is required for the installer role")
+	}
 	switch t.Kind {
-	case TargetSameRepository, TargetOwnerRepos:
+	case TargetSameRepository, TargetOwnerRepos, TargetEnterprise:
 	case TargetEmptyRepository:
 		if role != "org-admin" {
 			return errors.New("targets empty-repository is only allowed for org-admin")

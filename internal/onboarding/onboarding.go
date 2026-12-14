@@ -131,7 +131,7 @@ func (s *Service) authorize(ctx context.Context, rawOIDC, role string) (caller, 
 	if !ok || bundle == nil {
 		return deny(core.Deny(403, core.ReasonOwnerNotTrusted))
 	}
-	if _, ok := bundle.Manifests[role]; !ok {
+	if _, _, ok := expectedApp(bundle, role); !ok {
 		return deny(core.Deny(400, core.ReasonUnknownRole))
 	}
 	if s.d.Config.RoleDisabled(role) {
@@ -236,7 +236,8 @@ func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.Broke
 	if err != nil {
 		return deny(unavailable(err, core.ReasonKMSUnavailable))
 	}
-	if _, err := s.d.SCM.FindInstallation(ctx, jwt, owner); err != nil {
+	installationID, err := s.d.SCM.FindInstallation(ctx, jwt, owner)
+	if err != nil {
 		var ie *core.BrokerError
 		if errors.As(err, &ie) && ie.Reason == core.ReasonOwnerNotTrusted {
 			return deny(missing("installation"))
@@ -256,6 +257,8 @@ func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.Broke
 		return deny(unavailable(err, core.ReasonStoreUnavailable))
 	}
 
+	// The admin installed the App on some repositories; the installer makes sure every target is on it.
+	s.installApp(ctx, owner, role, live, installationID, false)
 	rec := core.AuditRecord{
 		ID: s.d.NewID(), Time: now, Kind: "onboarding", Decision: "allow", Role: role,
 		OwnerID: owner, Claims: c.cl, BundleSHA: "sha256:" + c.bundle.SHA256,

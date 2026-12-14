@@ -3,6 +3,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -36,13 +37,26 @@ type Request struct {
 	Body         any
 }
 
-type installation struct{ appID, id, ownerID int64 }
+type installation struct {
+	appID, id, ownerID int64
+	// enterprise is the slug of an enterprise account; ownerID is 0 then.
+	enterprise string
+}
+
+// EnterpriseCall is one install or add-repositories call the fake accepted.
+type EnterpriseCall struct {
+	Method, Enterprise, Org string
+	InstallationID          int64
+	ClientID, Selection     string
+	Repositories            []string
+}
 
 type issued struct {
 	live           bool
 	expires        time.Time
 	installationID int64
 	repoIDs        []int64 // nil = every repository of the installation
+	perms          core.Permissions
 }
 
 type appCtxKey struct{}
@@ -88,6 +102,8 @@ type Server struct {
 	lastPerms  core.Permissions
 	tokenTTL   time.Duration
 	nextTokSeq int
+	entCalls   []EnterpriseCall
+	nextInstID int64
 }
 
 // New starts a fake GitHub that is closed with the test.
@@ -125,7 +141,21 @@ func (s *Server) TrustAppKey(appID int64, pub *rsa.PublicKey) {
 func (s *Server) AddInstallation(appID, installationID, ownerID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.installs = append(s.installs, installation{appID, installationID, ownerID})
+	s.installs = append(s.installs, installation{appID: appID, id: installationID, ownerID: ownerID})
+}
+
+// AddEnterpriseInstallation registers an installation of App appID on the enterprise account slug.
+func (s *Server) AddEnterpriseInstallation(appID, installationID int64, slug string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.installs = append(s.installs, installation{appID: appID, id: installationID, enterprise: slug})
+}
+
+// EnterpriseCalls returns the install and add-repositories calls so far, in order.
+func (s *Server) EnterpriseCalls() []EnterpriseCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]EnterpriseCall(nil), s.entCalls...)
 }
 
 // AddRepo makes r visible to the installation.
@@ -273,6 +303,7 @@ func (s *Server) validLocked(tok string) bool {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	r.Body = io.NopCloser(bytes.NewReader(raw))
 	var body any
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &body)
@@ -300,6 +331,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.mint(w, r, raw)
 	}))
 	mux.HandleFunc("DELETE /installation/token", s.revoke)
+	mux.HandleFunc("POST /enterprises/{enterprise}/apps/organizations/{org}/installations", s.instAuth(s.enterpriseInstall))
+	mux.HandleFunc("PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{id}/repositories/add", s.instAuth(s.enterpriseAdd))
 	mux.HandleFunc("GET /installation/repositories", s.instAuth(s.instRepos))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", s.instAuth(s.getPR))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}/files", s.instAuth(s.prFiles))
@@ -430,7 +463,11 @@ func (s *Server) listInstallations(w http.ResponseWriter, r *http.Request) {
 	lo, hi := s.page(w, r, len(all))
 	out := []map[string]any{}
 	for _, in := range all[lo:hi] {
-		out = append(out, map[string]any{"id": in.id, "account": map[string]any{"id": in.ownerID}})
+		account := map[string]any{"id": in.ownerID}
+		if in.enterprise != "" {
+			account = map[string]any{"slug": in.enterprise, "name": in.enterprise}
+		}
+		out = append(out, map[string]any{"id": in.id, "account": account})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -472,13 +509,77 @@ func (s *Server) mint(w http.ResponseWriter, r *http.Request, raw []byte) {
 	s.nextTokSeq++
 	tok := "fakeinst_" + hex.EncodeToString(b)
 	exp := time.Now().Add(s.tokenTTL)
-	s.tokens[tok] = &issued{live: true, expires: exp, installationID: id, repoIDs: req.RepositoryIDs}
+	s.tokens[tok] = &issued{live: true, expires: exp, installationID: id, repoIDs: req.RepositoryIDs, perms: req.Permissions}
 	s.order = append(s.order, tok)
 	s.lastIDs, s.lastPerms = req.RepositoryIDs, core.Permissions(req.Permissions)
 	s.mu.Unlock()
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"token": tok, "expires_at": exp.UTC().Format(time.RFC3339), "permissions": req.Permissions,
 	})
+}
+
+// enterpriseAuth reports whether tok is a live token of an enterprise installation that holds
+// the enterprise permission for write.
+func (s *Server) enterpriseAuth(tok, perm string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tokens[tok]
+	if t == nil || t.perms[perm] != "write" {
+		return false
+	}
+	for _, in := range s.installs {
+		if in.id == t.installationID && in.enterprise != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) enterpriseInstall(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ClientID     string   `json:"client_id"`
+		Selection    string   `json:"repository_selection"`
+		Repositories []string `json:"repositories"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ClientID == "" {
+		http.Error(w, "bad body", http.StatusUnprocessableEntity)
+		return
+	}
+	if !s.enterpriseAuth(bearer(r), "enterprise_organization_installations") {
+		http.Error(w, "resource not accessible", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	s.nextInstID++
+	id := 70000 + s.nextInstID
+	s.entCalls = append(s.entCalls, EnterpriseCall{
+		Method: r.Method, Enterprise: r.PathValue("enterprise"), Org: r.PathValue("org"), InstallationID: id,
+		ClientID: req.ClientID, Selection: req.Selection, Repositories: req.Repositories,
+	})
+	s.mu.Unlock()
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) enterpriseAdd(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Repositories []string `json:"repositories"`
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if jerr := json.NewDecoder(r.Body).Decode(&req); jerr != nil || err != nil {
+		http.Error(w, "bad request", http.StatusUnprocessableEntity)
+		return
+	}
+	if !s.enterpriseAuth(bearer(r), "enterprise_organization_installation_repositories") {
+		http.Error(w, "resource not accessible", http.StatusForbidden)
+		return
+	}
+	s.mu.Lock()
+	s.entCalls = append(s.entCalls, EnterpriseCall{
+		Method: r.Method, Enterprise: r.PathValue("enterprise"), Org: r.PathValue("org"), InstallationID: id,
+		Repositories: req.Repositories,
+	})
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"id": id})
 }
 
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {

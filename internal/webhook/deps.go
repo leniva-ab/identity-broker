@@ -183,6 +183,10 @@ func (rt *Router) targeted(b *policy.Bundle, repoID int64) bool {
 // isRoleApp is true when login is the bot of any role App of the owner (SPEC §6: no self-approval).
 func (rt *Router) isRoleApp(ctx context.Context, owner int64, login string) (bool, error) {
 	for _, role := range policy.Roles {
+		if role == policy.RoleInstaller {
+			// Enterprise permissions only: it can neither author nor approve a pull request.
+			continue
+		}
 		reg, found, err := rt.d.Store.GetRegistration(ctx, owner, role)
 		if err != nil {
 			return false, err

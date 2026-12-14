@@ -96,7 +96,7 @@ func (s *Service) Claim(ctx context.Context, agentToken, state string) (ClaimRes
 		return deny(be)
 	}
 	bundle := s.d.Bundles[st.OwnerID]
-	m, ok := bundle.Manifests[st.Role]
+	perms, events, ok := expectedApp(bundle, st.Role)
 	if !ok {
 		return deny(core.Deny(400, core.ReasonUnknownRole))
 	}
@@ -122,7 +122,7 @@ func (s *Service) Claim(ctx context.Context, agentToken, state string) (ClaimRes
 	}
 	out := ClaimResponse{
 		OwnerID: st.OwnerID, OwnerLogin: st.OwnerLogin, Role: st.Role, Rotate: st.Rotate, KeyRef: st.KeyRef,
-		Permissions: maps.Clone(m.DefaultPermissions), Events: append([]string{}, m.DefaultEvents...),
+		Permissions: perms, Events: events,
 	}
 	if policy.WebhookRole(st.Role) {
 		out.SecretName = config.SecretNameForKey(st.KeyRef)
@@ -133,13 +133,25 @@ func (s *Service) Claim(ctx context.Context, agentToken, state string) (ClaimRes
 	return out, nil
 }
 
+// expectedApp is the permissions and events a role's App must have: its manifest's, or for the
+// manifest-less installer its fixed permission set and no events.
+func expectedApp(b *policy.Bundle, role string) (core.Permissions, []string, bool) {
+	if m, ok := b.Manifests[role]; ok {
+		return maps.Clone(m.DefaultPermissions), append([]string{}, m.DefaultEvents...), true
+	}
+	if role == installerRole {
+		return policy.InstallerPermissions(), []string{}, true
+	}
+	return nil, nil, false
+}
+
 // Result verifies what the agent reports and, only then, registers the App. The claimed state is
 // consumed before any check, so a result is accepted once whatever its outcome.
-func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest) *core.BrokerError {
+func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest) (ResultResponse, *core.BrokerError) {
 	var st core.OnboardingState
-	deny := func(be *core.BrokerError) *core.BrokerError {
+	deny := func(be *core.BrokerError) (ResultResponse, *core.BrokerError) {
 		be.AuditID = s.auditDeny(ctx, be, st.Role, st.OwnerID, nil)
-		return be
+		return ResultResponse{}, be
 	}
 	p, be := s.verifyAgent(ctx, agentToken)
 	if be != nil {
@@ -183,12 +195,12 @@ func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest
 		if err := s.d.Audit.Write(ctx, rec); err != nil {
 			ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 			ae.AuditID = rec.ID
-			return ae
+			return ResultResponse{}, ae
 		}
-		return nil
+		return ResultResponse{}, nil
 	}
 	if be := s.verifyImported(ctx, st, r); be != nil {
-		return s.failResult(ctx, be, st, r)
+		return ResultResponse{}, s.failResult(ctx, be, st, r)
 	}
 
 	reg := core.Registration{
@@ -200,15 +212,17 @@ func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest
 		reg.Role, reg.Status = core.PendingRole(st.Role), "pending"
 	}
 	if be := s.register(ctx, st, reg); be != nil {
-		return s.failResult(ctx, be, st, r)
+		return ResultResponse{}, s.failResult(ctx, be, st, r)
 	}
+	// The install is audited before the result record, which stays the last record of the flow.
+	resp := s.installApp(ctx, st.OwnerID, st.Role, reg, 0, true)
 	rec := s.stateRecord(st, r.State, r.AppID, "allow", "", "result")
 	if err := s.d.Audit.Write(ctx, rec); err != nil {
 		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
 		ae.AuditID = rec.ID
-		return ae
+		return ResultResponse{}, ae
 	}
-	return nil
+	return resp, nil
 }
 
 // verifyImported checks, independently of the agent, that the key in the slot authenticates as the

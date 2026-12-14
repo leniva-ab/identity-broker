@@ -74,6 +74,18 @@ func (f fakeSCM) RevokeToken(context.Context, string) error { return f.err }
 func (f fakeSCM) AppForJWT(context.Context, string) (core.AppInfo, error) {
 	return core.AppInfo{}, f.err
 }
+func (f fakeSCM) FindEnterpriseInstallation(context.Context, string, string) (int64, error) {
+	return 0, f.err
+}
+func (f fakeSCM) MintEnterpriseToken(context.Context, string, int64, core.Permissions) (core.Token, error) {
+	return core.Token{}, f.err
+}
+func (f fakeSCM) InstallOnOrg(context.Context, string, string, string, string, []string) (int64, error) {
+	return 0, f.err
+}
+func (f fakeSCM) AddRepos(context.Context, string, string, string, int64, []string) error {
+	return f.err
+}
 func (f fakeSCM) GetPullRequest(context.Context, string, string, int) (core.PullRequest, error) {
 	return core.PullRequest{}, f.err
 }

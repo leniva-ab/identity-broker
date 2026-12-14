@@ -7,6 +7,7 @@ Template for an owner's private policy repository for `ibroker`. Copy it into
 
 - `owner.yaml`: owner ID, login and the trusted workflow repositories (by ID).
 - `policies/<role>.yaml`: rules per role. `apps/<role>.yaml`: App manifest per role.
+- `policies/installer.yaml` has no `apps/installer.yaml`: the installer App is created by hand by an enterprise owner (Enterprise Cloud only) and its rules target `enterprise`. Without an installer App, the agent's done page lists the install URL and repositories of each new App.
 - `tests/<role>/cases.yaml`: allow and deny cases. Every rule needs at least one of each.
 - `.github/workflows/ci.yml`: `ibroker policy validate` and `ibroker policy test`.
 - `.github/workflows/release.yml`: on push to `main`, builds, attests and releases

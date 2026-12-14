@@ -40,6 +40,7 @@ func (r *Recorder) add(to, key string) {
 // Keys lists every event key, sorted, for the flow lint.
 var Keys = []string{
 	"audit.write",
+	"ghapi.add_repos",
 	"ghapi.answer_deployment",
 	"ghapi.app_for_jwt",
 	"ghapi.approve",
@@ -47,13 +48,16 @@ var Keys = []string{
 	"ghapi.branch_head",
 	"ghapi.check_runs",
 	"ghapi.convert_manifest",
+	"ghapi.find_enterprise_installation",
 	"ghapi.find_installation",
 	"ghapi.get_deployment",
 	"ghapi.get_org_ruleset",
 	"ghapi.get_pr",
 	"ghapi.get_repo_ruleset",
+	"ghapi.install_on_org",
 	"ghapi.installation_repos",
 	"ghapi.mint",
+	"ghapi.mint_enterprise_token",
 	"ghapi.pr_commits",
 	"ghapi.pr_files",
 	"ghapi.ref_protected",
@@ -233,6 +237,26 @@ func (w scm) RevokeToken(ctx context.Context, token string) error {
 func (w scm) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, error) {
 	w.r.add("ghapi", "ghapi.app_for_jwt")
 	return w.in.AppForJWT(ctx, appJWT)
+}
+
+func (w scm) FindEnterpriseInstallation(ctx context.Context, appJWT, enterprise string) (int64, error) {
+	w.r.add("ghapi", "ghapi.find_enterprise_installation")
+	return w.in.FindEnterpriseInstallation(ctx, appJWT, enterprise)
+}
+
+func (w scm) MintEnterpriseToken(ctx context.Context, appJWT string, installationID int64, p core.Permissions) (core.Token, error) {
+	w.r.add("ghapi", "ghapi.mint_enterprise_token")
+	return w.in.MintEnterpriseToken(ctx, appJWT, installationID, p)
+}
+
+func (w scm) InstallOnOrg(ctx context.Context, token, enterprise, org, clientID string, repoNames []string) (int64, error) {
+	w.r.add("ghapi", "ghapi.install_on_org")
+	return w.in.InstallOnOrg(ctx, token, enterprise, org, clientID, repoNames)
+}
+
+func (w scm) AddRepos(ctx context.Context, token, enterprise, org string, installationID int64, repoNames []string) error {
+	w.r.add("ghapi", "ghapi.add_repos")
+	return w.in.AddRepos(ctx, token, enterprise, org, installationID, repoNames)
 }
 
 func (w scm) GetPullRequest(ctx context.Context, token, repo string, number int) (core.PullRequest, error) {
