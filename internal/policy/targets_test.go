@@ -13,7 +13,7 @@ rules:
   - name: install-apps
     match:
       repository_id: 2000001
-      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main"
+      job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
       environment: org-apply
     targets: enterprise
     permissions: { enterprise_organization_installations: write }
@@ -25,7 +25,7 @@ const installerCasesYAML = `- name: apply from org-config
     repository_id: 2000001
     ref: refs/heads/main
     ref_protected: true
-    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main"
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
     event_name: workflow_dispatch
     environment: org-apply
     runner_environment: github-hosted
@@ -37,7 +37,7 @@ const installerCasesYAML = `- name: apply from org-config
     repository_id: 3000001
     ref: refs/heads/main
     ref_protected: true
-    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main"
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
     event_name: workflow_dispatch
     environment: org-apply
     runner_environment: github-hosted
@@ -80,7 +80,8 @@ func TestLoadInstallerRejects(t *testing.T) {
 		{"owner repositories target", "targets: enterprise", "targets: owner-repositories", "enterprise is required"},
 		{"permission outside the set", "enterprise_organization_installations: write", "administration: write", "exceeds the installer permission set"},
 		{"admin level", "enterprise_organization_installations: write", "enterprise_organization_installations: admin", "exceeds the installer permission set"},
-		{"no workflow pin", "      job_workflow_ref: \"leniva-ab/shared-workflows/.github/workflows/org-apply.yml@refs/heads/main\"\n", "", "job_workflow_ref is required"},
+		{"another workflow", "org-config-apply.yml@refs/heads/main\"\n      environment", "other.yml@refs/heads/main\"\n      environment", "job_workflow_ref must be leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"},
+		{"no workflow pin", "      job_workflow_ref: \"leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main\"\n", "", "job_workflow_ref must be"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -489,9 +489,12 @@ func validateTargets(role string, t Targets) error {
 	return nil
 }
 
-// validateInstallerMatch pins an installer rule to org-config apply on protected main in an
+// validateInstallerMatch pins an installer rule to org-config-apply on protected main in an
 // approval environment (SPEC §6).
-func validateInstallerMatch(m Match) error {
+func validateInstallerMatch(m Match, owner Owner) error {
+	if want := owner.Login + "/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"; m.JobWorkflowRef != want {
+		return fmt.Errorf("job_workflow_ref must be %s for role installer", want)
+	}
 	if m.RepositoryID == nil {
 		return errors.New("repository_id is required for role installer")
 	}
@@ -509,7 +512,7 @@ func validateInstallerMatch(m Match) error {
 
 func validateMatch(role string, m Match, owner Owner) error {
 	if role == RoleInstaller {
-		if err := validateInstallerMatch(m); err != nil {
+		if err := validateInstallerMatch(m, owner); err != nil {
 			return err
 		}
 	}

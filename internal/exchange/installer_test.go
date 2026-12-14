@@ -5,6 +5,8 @@ import (
 	"crypto/x509"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/leniva-ab/identity-broker/internal/config"
@@ -124,6 +126,24 @@ func TestInstallerMintEnterpriseInstallation(t *testing.T) {
 	if f.mintRequests() != 0 {
 		t.Fatal("installer minted a repository-scoped token")
 	}
+	wantPath := "/app/installations/" + strconv.FormatInt(installerInstID, 10) + "/access_tokens"
+	minted := 0
+	for _, r := range f.gh.Requests() {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/access_tokens") {
+			minted++
+			if r.Path != wantPath {
+				t.Fatalf("mint on %s, want %s", r.Path, wantPath)
+			}
+		}
+	}
+	if minted != 1 {
+		t.Fatalf("mint requests: %d", minted)
+	}
+	recs := f.au.Records()
+	rec := recs[len(recs)-1]
+	if rec.Kind != "token" || rec.Role != "installer" || rec.OwnerID != ownerID || len(rec.RepositoryIDs) != 0 || !permsEqual(rec.Permissions, want) {
+		t.Fatalf("audit record: %+v", rec)
+	}
 
 	// With no request, the rule's permissions apply.
 	res, be, _ = f.exch("installer", nil, core.TokenRequest{})
@@ -172,19 +192,23 @@ func TestInstallerDeniedWithoutEnterprise(t *testing.T) {
 func TestInstallerDeniedOffRule(t *testing.T) {
 	f := newFx(t)
 	f.withInstaller(t)
-	for name, mut := range map[string]func(map[string]any){
-		"wrong workflow": func(c map[string]any) {
+	for name, c := range map[string]struct {
+		mut     func(map[string]any)
+		matcher string
+	}{
+		"wrong workflow": {func(c map[string]any) {
 			c["job_workflow_ref"] = "leniva-ab/shared-workflows/.github/workflows/other.yml@refs/heads/main"
-		},
-		"unprotected ref":  func(c map[string]any) { c["ref"] = "refs/heads/feature"; c["ref_protected"] = "false" },
-		"no environment":   func(c map[string]any) { delete(c, "environment") },
-		"other repository": func(c map[string]any) { c["repository_id"] = "3000001" },
+		}, "job_workflow_ref"},
+		"other ref":         {func(c map[string]any) { c["ref"] = "refs/heads/feature"; c["ref_protected"] = "false" }, "ref"},
+		"protected_ref off": {func(c map[string]any) { c["ref_protected"] = "false" }, "protected_ref"},
+		"no environment":    {func(c map[string]any) { delete(c, "environment") }, "environment"},
+		"other repository":  {func(c map[string]any) { c["repository_id"] = "3000001" }, "repository_id"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := len(f.gh.IssuedTokens())
-			_, be, _ := f.exch("installer", mut, core.TokenRequest{})
-			if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Status != 403 {
-				t.Fatalf("got %v", be)
+			_, be, _ := f.exch("installer", c.mut, core.TokenRequest{})
+			if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Status != 403 || be.Matcher != c.matcher {
+				t.Fatalf("got %+v", be)
 			}
 			if len(f.gh.IssuedTokens()) != before {
 				t.Fatal("a token was minted")
