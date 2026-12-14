@@ -190,6 +190,17 @@ func TestInstallerDeniedWithoutEnterprise(t *testing.T) {
 	}
 }
 
+func TestInstallerDeniedWithoutEnterpriseInstallation(t *testing.T) {
+	f := newFx(t)
+	f.withInstaller(t)
+	f.bundle.Owner.Enterprise = "other-enterprise"
+	f.build()
+	_, be, _ := f.exch("installer", nil, core.TokenRequest{})
+	if be == nil || be.Status != 400 || be.Reason != core.ReasonBadRequest || be.Matcher != "installation" {
+		t.Fatalf("got %+v", be)
+	}
+}
+
 func TestInstallerDeniedOffRule(t *testing.T) {
 	f := newFx(t)
 	f.withInstaller(t)

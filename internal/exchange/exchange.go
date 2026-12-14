@@ -651,6 +651,11 @@ func (s *Service) mintInstaller(ctx context.Context, bundle *policy.Bundle, rule
 		return nil, core.Token{}, be
 	}
 	id, err := s.d.SCM.FindEnterpriseInstallation(ctx, j, bundle.Owner.Enterprise)
+	if errors.Is(err, core.ErrNotFound) {
+		d := core.Deny(400, core.ReasonBadRequest).WithErr(err)
+		d.Matcher = "installation"
+		return nil, core.Token{}, d
+	}
 	if err != nil {
 		return nil, core.Token{}, unavailable(err, core.ReasonSCMUnavailable)
 	}

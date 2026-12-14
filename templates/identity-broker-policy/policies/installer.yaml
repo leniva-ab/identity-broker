@@ -1,8 +1,8 @@
 apiVersion: ibroker.policy/v1
 kind: RolePolicy
 role: installer
-# Enterprise Cloud only. A disabled role cannot be onboarded: remove `installer` from the broker's
-# disabled_roles only for the onboarding (README), and keep this rule scoped as it is.
+# Enterprise Cloud only. `installer` must not be in the broker's disabled_roles when it is onboarded
+# or used.
 rules:
   - name: install-role-apps
     match:

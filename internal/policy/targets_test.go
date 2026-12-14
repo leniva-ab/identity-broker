@@ -93,6 +93,13 @@ func TestLoadInstallerRejects(t *testing.T) {
 			}
 		})
 	}
+	t.Run("owner without enterprise", func(t *testing.T) {
+		dir := withInstaller(t)
+		edit(t, dir, "owner.yaml", "enterprise: example-enterprise\n", "")
+		if _, err := LoadDir(dir); err == nil || !strings.Contains(err.Error(), "enterprise") {
+			t.Fatalf("got %v", err)
+		}
+	})
 	t.Run("enterprise target on another role", func(t *testing.T) {
 		dir := copyDir(t, validDir)
 		edit(t, dir, "policies/org-admin.yaml", "targets: owner-repositories", "targets: enterprise")

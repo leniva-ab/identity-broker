@@ -429,14 +429,28 @@ func TestInstallerStartWithoutEnterprise(t *testing.T) {
 	f := newFx(t)
 	f.bundle.Owner.Enterprise = ""
 	f.emptySlot("installer")
+	rec := &putRecorder{StateStore: f.st}
+	f.store = rec
+	f.build()
 	_, be := f.start("installer", false, nil)
 	wantDeny(t, be, 400, core.ReasonBadRequest)
 	if be.Matcher != "enterprise" {
 		t.Fatalf("matcher %q", be.Matcher)
 	}
-	if _, ok, _ := f.st.PeekOnboardingState(context.Background(), "x", f.now); ok {
-		t.Fatal("state created")
+	if rec.puts != 0 {
+		t.Fatalf("%d onboarding states stored", rec.puts)
 	}
+}
+
+// putRecorder counts the onboarding states stored through it.
+type putRecorder struct {
+	core.StateStore
+	puts int
+}
+
+func (p *putRecorder) PutOnboardingState(ctx context.Context, s core.OnboardingState) error {
+	p.puts++
+	return p.StateStore.PutOnboardingState(ctx, s)
 }
 
 // Another owner's registered agent is a valid agent, but not for this owner's state.

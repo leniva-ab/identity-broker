@@ -229,6 +229,9 @@ func LoadFS(fsys fs.FS) (*Bundle, error) {
 		return nil, err
 	}
 
+	if _, ok := b.Policies[RoleInstaller]; ok && b.Owner.Enterprise == "" {
+		return nil, errors.New("policies/installer.yaml: owner.yaml has no enterprise")
+	}
 	for _, role := range Roles {
 		p, ok := b.Policies[role]
 		if !ok {
