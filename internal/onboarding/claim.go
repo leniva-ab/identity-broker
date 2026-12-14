@@ -167,13 +167,14 @@ func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest
 		return deny(core.Deny(400, core.ReasonBadRequest))
 	}
 
-	st, ok, err = s.d.Store.ConsumeOnboardingState(ctx, claimedPrefix+r.State, s.d.Now())
+	cons, ok, err := s.d.Store.ConsumeOnboardingState(ctx, claimedPrefix+r.State, s.d.Now())
 	if err != nil {
 		return deny(unavailable(err, core.ReasonStoreUnavailable))
 	}
-	if !ok {
+	if !ok || cons.OwnerID != st.OwnerID || cons.Role != st.Role {
 		return deny(core.Deny(400, core.ReasonBadRequest))
 	}
+	st = cons
 
 	if r.Outcome != outcomeImported {
 		// The agent reports its own failure; nothing is registered.
@@ -209,29 +210,9 @@ func (s *Service) Result(ctx context.Context, agentToken string, r ResultRequest
 	return nil
 }
 
-// verifyImported checks, independently of the agent, that the reported App is the one the
-// claim asked for and that the imported key belongs to it.
+// verifyImported checks, independently of the agent, that the key in the slot authenticates as the
+// reported App and that the App is the one the claim asked for. One authenticated GET /app proves both.
 func (s *Service) verifyImported(ctx context.Context, st core.OnboardingState, r ResultRequest) *core.BrokerError {
-	if st.Role != installerRole {
-		// The installer App is enterprise-owned; its key check below is what binds it.
-		bundle := s.d.Bundles[st.OwnerID]
-		m, ok := bundle.Manifests[st.Role]
-		if !ok {
-			return core.Deny(400, core.ReasonUnknownRole)
-		}
-		info, err := s.d.SCM.GetApp(ctx, r.Slug)
-		if errors.Is(err, core.ErrNotFound) {
-			return core.Deny(400, core.ReasonManifestMismatch)
-		}
-		if err != nil {
-			return unavailable(err, core.ReasonSCMUnavailable)
-		}
-		if info.ID != r.AppID || info.OwnerID != st.OwnerID ||
-			!maps.Equal(info.Permissions, m.DefaultPermissions) || !sameSet(info.Events, m.DefaultEvents) {
-			return core.Deny(400, core.ReasonManifestMismatch)
-		}
-	}
-
 	ks, err := s.d.Custody.Describe(ctx, st.KeyRef)
 	if err != nil {
 		return unavailable(err, core.ReasonKMSUnavailable)
@@ -243,15 +224,26 @@ func (s *Service) verifyImported(ctx context.Context, st core.OnboardingState, r
 	if err != nil {
 		return unavailable(err, core.ReasonKMSUnavailable)
 	}
-	id, err := s.d.SCM.AppIDForJWT(ctx, jwt)
+	info, err := s.d.SCM.AppForJWT(ctx, jwt)
 	if errors.Is(err, core.ErrUnauthorized) {
 		return core.Deny(400, core.ReasonKeyAppMismatch)
 	}
 	if err != nil {
 		return unavailable(err, core.ReasonSCMUnavailable)
 	}
-	if id != r.AppID {
+	if info.ID != r.AppID || info.Slug != r.Slug || info.ClientID != r.ClientID {
 		return core.Deny(400, core.ReasonKeyAppMismatch)
+	}
+	if st.Role == installerRole {
+		// The enterprise-owned installer App has no manifest; the agent checked its enterprise.
+		return nil
+	}
+	m, ok := s.d.Bundles[st.OwnerID].Manifests[st.Role]
+	if !ok {
+		return core.Deny(400, core.ReasonUnknownRole)
+	}
+	if info.OwnerID != st.OwnerID || !maps.Equal(info.Permissions, m.DefaultPermissions) || !sameSet(info.Events, m.DefaultEvents) {
+		return core.Deny(400, core.ReasonManifestMismatch)
 	}
 	return nil
 }

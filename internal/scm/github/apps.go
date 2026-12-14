@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -133,50 +132,32 @@ func (c *Client) RevokeToken(ctx context.Context, token string) error {
 	return nil
 }
 
-// GetApp reads what GitHub publishes about an App; it needs no credential.
-func (c *Client) GetApp(ctx context.Context, slug string) (core.AppInfo, error) {
+// AppForJWT is the App GET /app says appJWT authenticates as.
+func (c *Client) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, error) {
 	if c.base == nil {
 		return core.AppInfo{}, errors.New("github: invalid base url")
 	}
-	if slug == "" {
-		return core.AppInfo{}, errors.New("github: empty app slug")
-	}
 	var out struct {
-		ID    int64 `json:"id"`
-		Owner struct {
+		ID       int64  `json:"id"`
+		Slug     string `json:"slug"`
+		ClientID string `json:"client_id"`
+		Owner    struct {
 			ID int64 `json:"id"`
 		} `json:"owner"`
 		Permissions map[string]string `json:"permissions"`
 		Events      []string          `json:"events"`
 	}
-	if _, err := c.do(ctx, http.MethodGet, c.base.String()+"/apps/"+url.PathEscape(slug), "", nil, &out); err != nil {
-		if statusOf(err) == http.StatusNotFound {
-			return core.AppInfo{}, fmt.Errorf("get app: %w", core.ErrNotFound)
+	if _, err := c.do(ctx, http.MethodGet, c.base.String()+"/app", appJWT, nil, &out); err != nil {
+		if statusOf(err) == http.StatusUnauthorized {
+			return core.AppInfo{}, fmt.Errorf("get app: %w", core.ErrUnauthorized)
 		}
 		return core.AppInfo{}, err
 	}
-	if out.ID <= 0 || out.Owner.ID <= 0 {
+	if out.ID <= 0 {
 		return core.AppInfo{}, errors.New("github: incomplete app response")
 	}
-	return core.AppInfo{ID: out.ID, OwnerID: out.Owner.ID, Permissions: core.Permissions(out.Permissions), Events: out.Events}, nil
-}
-
-// AppIDForJWT is the App GET /app says appJWT authenticates as.
-func (c *Client) AppIDForJWT(ctx context.Context, appJWT string) (int64, error) {
-	if c.base == nil {
-		return 0, errors.New("github: invalid base url")
-	}
-	var out struct {
-		ID int64 `json:"id"`
-	}
-	if _, err := c.do(ctx, http.MethodGet, c.base.String()+"/app", appJWT, nil, &out); err != nil {
-		if statusOf(err) == http.StatusUnauthorized {
-			return 0, fmt.Errorf("get app: %w", core.ErrUnauthorized)
-		}
-		return 0, err
-	}
-	if out.ID <= 0 {
-		return 0, errors.New("github: incomplete app response")
-	}
-	return out.ID, nil
+	return core.AppInfo{
+		ID: out.ID, OwnerID: out.Owner.ID, Slug: out.Slug, ClientID: out.ClientID,
+		Permissions: core.Permissions(out.Permissions), Events: out.Events,
+	}, nil
 }

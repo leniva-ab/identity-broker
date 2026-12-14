@@ -54,15 +54,15 @@ type AppAPI interface {
 	InstallationRepos(ctx context.Context, appJWT string, installationID int64) ([]Repo, error)
 	MintToken(ctx context.Context, appJWT string, installationID int64, repoIDs []int64, p Permissions) (Token, error)
 	RevokeToken(ctx context.Context, token string) error
-	// GetApp reads the public GET /apps/{slug}; a missing App wraps ErrNotFound.
-	GetApp(ctx context.Context, slug string) (AppInfo, error)
-	// AppIDForJWT is the App ID GET /app reports for appJWT; a JWT GitHub refuses wraps ErrUnauthorized.
-	AppIDForJWT(ctx context.Context, appJWT string) (int64, error)
+	// AppForJWT is GET /app: the App appJWT authenticates as. A JWT GitHub refuses wraps ErrUnauthorized.
+	AppForJWT(ctx context.Context, appJWT string) (AppInfo, error)
 }
 
 // AppInfo is what GitHub publishes about an App.
 type AppInfo struct {
 	ID, OwnerID int64
+	Slug        string
+	ClientID    string
 	Permissions Permissions
 	Events      []string
 }

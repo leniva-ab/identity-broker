@@ -74,8 +74,7 @@ type Server struct {
 	rules      map[string][]string
 	checks     map[string][]core.CheckRun
 	convs      map[string]core.Conversion
-	apps       map[string]core.AppInfo
-	reportAs   map[int64]int64
+	apps       map[int64]core.AppInfo
 	rulesets   map[string][]core.BypassActor
 	deploys    map[string]core.Deployment
 	branches   map[string]string
@@ -106,7 +105,7 @@ func NewStandalone(url string) *Server {
 	return &Server{
 		URL: url, keys: map[int64]*rsa.PublicKey{}, repos: map[int64][]core.Repo{},
 		empty: map[string]bool{}, prs: map[string]*pullRequest{}, rules: map[string][]string{},
-		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{}, apps: map[string]core.AppInfo{}, reportAs: map[int64]int64{},
+		checks: map[string][]core.CheckRun{}, convs: map[string]core.Conversion{}, apps: map[int64]core.AppInfo{},
 		rulesets: map[string][]core.BypassActor{}, deploys: map[string]core.Deployment{}, branches: map[string]string{}, runs: map[string]int64{}, tokens: map[string]*issued{},
 		failNext: map[string]int{}, rateNext: map[string]bool{}, tokenTTL: time.Hour,
 	}
@@ -182,18 +181,11 @@ func (s *Server) SetConversion(code string, c core.Conversion) {
 	s.convs[code] = c
 }
 
-// SetApp makes GET /apps/{slug} publish info.
-func (s *Server) SetApp(slug string, info core.AppInfo) {
+// SetApp makes GET /app answer info for a JWT of App appID; without it only the ID is answered.
+func (s *Server) SetApp(appID int64, info core.AppInfo) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.apps[slug] = info
-}
-
-// ReportAppAs makes GET /app answer id for a JWT of App appID, as if its key belonged to another App.
-func (s *Server) ReportAppAs(appID, id int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reportAs[appID] = id
+	s.apps[appID] = info
 }
 
 // SetBranch sets the head commit the branches API serves; the SHA is served as given.
@@ -326,7 +318,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	mux.HandleFunc("GET /orgs/{org}/rulesets/{id}", s.instAuth(s.orgRuleset))
 	mux.HandleFunc("GET /repos/{owner}/{repo}/rulesets/{id}", s.instAuth(s.repoRuleset))
 	mux.HandleFunc("POST /app-manifests/{code}/conversions", s.convert)
-	mux.HandleFunc("GET /apps/{slug}", s.getApp)
 	mux.HandleFunc("GET /app", s.appAuth(s.currentApp))
 	mux.ServeHTTP(w, r)
 }
@@ -747,25 +738,16 @@ func (s *Server) convert(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) getApp(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	a, ok := s.apps[r.PathValue("slug")]
-	s.mu.Unlock()
-	if !ok {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": a.ID, "owner": map[string]any{"id": a.OwnerID}, "permissions": a.Permissions, "events": a.Events,
-	})
-}
-
 func (s *Server) currentApp(w http.ResponseWriter, r *http.Request) {
 	id, _ := r.Context().Value(appCtxKey{}).(int64)
 	s.mu.Lock()
-	if other, ok := s.reportAs[id]; ok {
-		id = other
-	}
+	a, ok := s.apps[id]
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"id": id})
+	if !ok {
+		a = core.AppInfo{ID: id}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "owner": map[string]any{"id": a.OwnerID},
+		"permissions": a.Permissions, "events": a.Events,
+	})
 }

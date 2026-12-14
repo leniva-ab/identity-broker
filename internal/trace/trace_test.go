@@ -71,10 +71,9 @@ func (f fakeSCM) MintToken(context.Context, string, int64, []int64, core.Permiss
 	return core.Token{}, f.err
 }
 func (f fakeSCM) RevokeToken(context.Context, string) error { return f.err }
-func (f fakeSCM) GetApp(context.Context, string) (core.AppInfo, error) {
+func (f fakeSCM) AppForJWT(context.Context, string) (core.AppInfo, error) {
 	return core.AppInfo{}, f.err
 }
-func (f fakeSCM) AppIDForJWT(context.Context, string) (int64, error) { return 0, f.err }
 func (f fakeSCM) GetPullRequest(context.Context, string, string, int) (core.PullRequest, error) {
 	return core.PullRequest{}, f.err
 }

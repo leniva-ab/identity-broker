@@ -40,7 +40,7 @@ func (f *fx) imported(role, state string, appID int64, k *rsa.PrivateKey, ref st
 	f.gh.TrustAppKey(appID, &k.PublicKey)
 	m := f.bundle.Manifests[role]
 	slug := "leniva-ab-" + role
-	f.gh.SetApp(slug, core.AppInfo{ID: appID, OwnerID: ownerID, Permissions: m.DefaultPermissions, Events: m.DefaultEvents})
+	f.gh.SetApp(appID, core.AppInfo{ID: appID, OwnerID: ownerID, Slug: slug, ClientID: "Iv1.abc", Permissions: m.DefaultPermissions, Events: m.DefaultEvents})
 	return onboarding.ResultRequest{State: state, AppID: appID, ClientID: "Iv1.abc", Slug: slug, Outcome: "imported"}
 }
 
@@ -192,9 +192,18 @@ func TestResultRejectsUnclaimedAndWrongIdentity(t *testing.T) {
 	}
 }
 
+func (f *fx) tweakApp(appID int64, mut func(*core.AppInfo)) {
+	m := f.bundle.Manifests["release"]
+	info := core.AppInfo{ID: appID, OwnerID: ownerID, Slug: "leniva-ab-release", ClientID: "Iv1.abc", Permissions: m.DefaultPermissions, Events: m.DefaultEvents}
+	mut(&info)
+	f.gh.SetApp(appID, info)
+}
+
 func TestResultKeyAppMismatch(t *testing.T) {
 	cases := map[string]func(f *fx, appID int64){
-		"another app id":      func(f *fx, appID int64) { f.gh.ReportAppAs(appID, appID+1) },
+		"another app id":      func(f *fx, appID int64) { f.tweakApp(appID, func(i *core.AppInfo) { i.ID++ }) },
+		"another slug":        func(f *fx, appID int64) { f.tweakApp(appID, func(i *core.AppInfo) { i.Slug = "other" }) },
+		"another client id":   func(f *fx, appID int64) { f.tweakApp(appID, func(i *core.AppInfo) { i.ClientID = "Iv1.other" }) },
 		"key not accepted":    func(f *fx, appID int64) { f.gh.TrustAppKey(appID, &newKey(f.t, 5).PublicKey) },
 		"slot never imported": nil,
 	}
@@ -208,9 +217,7 @@ func TestResultKeyAppMismatch(t *testing.T) {
 			}
 			var req onboarding.ResultRequest
 			if mut == nil {
-				req = onboarding.ResultRequest{State: state, AppID: 557, ClientID: "c", Slug: "leniva-ab-release", Outcome: "imported"}
-				m := f.bundle.Manifests["release"]
-				f.gh.SetApp(req.Slug, core.AppInfo{ID: 557, OwnerID: ownerID, Permissions: m.DefaultPermissions, Events: m.DefaultEvents})
+				req = onboarding.ResultRequest{State: state, AppID: 557, ClientID: "Iv1.abc", Slug: "leniva-ab-release", Outcome: "imported"}
 			} else {
 				req = f.imported("release", state, 557, newKey(t, 0), ref)
 				mut(f, 557)
@@ -226,14 +233,12 @@ func TestResultKeyAppMismatch(t *testing.T) {
 }
 
 func TestResultManifestMismatch(t *testing.T) {
-	mut := map[string]func(info *core.AppInfo, slug string, f *fx){
-		"owner":  func(i *core.AppInfo, _ string, _ *fx) { i.OwnerID++ },
-		"app id": func(i *core.AppInfo, _ string, _ *fx) { i.ID++ },
-		"permissions": func(i *core.AppInfo, _ string, _ *fx) {
+	mut := map[string]func(*core.AppInfo){
+		"owner": func(i *core.AppInfo) { i.OwnerID++ },
+		"permissions": func(i *core.AppInfo) {
 			i.Permissions = core.Permissions{"contents": "write", "metadata": "read", "extra": "write"}
 		},
-		"events":  func(i *core.AppInfo, _ string, _ *fx) { i.Events = append(slices.Clone(i.Events), "push") },
-		"unknown": func(_ *core.AppInfo, _ string, _ *fx) {},
+		"events": func(i *core.AppInfo) { i.Events = append(slices.Clone(i.Events), "push") },
 	}
 	for name, m := range mut {
 		t.Run(name, func(t *testing.T) {
@@ -244,13 +249,7 @@ func TestResultManifestMismatch(t *testing.T) {
 				t.Fatal(be)
 			}
 			req := f.imported("release", state, 558, newKey(t, 0), ref)
-			info := core.AppInfo{ID: 558, OwnerID: ownerID, Permissions: f.bundle.Manifests["release"].DefaultPermissions, Events: f.bundle.Manifests["release"].DefaultEvents}
-			m(&info, req.Slug, f)
-			if name == "unknown" {
-				req.Slug = "no-such-app"
-			} else {
-				f.gh.SetApp(req.Slug, info)
-			}
+			f.tweakApp(558, m)
 			wantDeny(t, f.result(agentSA, req), 400, core.ReasonManifestMismatch)
 			f.noRegistration("release")
 		})
@@ -377,7 +376,8 @@ func TestResultInstallerSkipsOwnerMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.gh.TrustAppKey(900, &k.PublicKey)
-	// No GET /apps/{slug} answer is set: the enterprise-owned App is checked by its key alone.
+	// The enterprise-owned App reports no manifest facts: only its identity and key are checked.
+	f.gh.SetApp(900, core.AppInfo{ID: 900, Slug: "ent-installer", ClientID: "Iv1.inst"})
 	req := onboarding.ResultRequest{State: state, AppID: 900, ClientID: "Iv1.inst", Slug: "ent-installer", Outcome: "imported"}
 	if be := f.result(agentSA, req); be != nil {
 		t.Fatal(be)
