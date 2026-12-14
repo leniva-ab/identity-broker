@@ -3,7 +3,7 @@ SHELL := bash
 GOVULNCHECK_VERSION := v1.11.0
 VERSION ?= dev
 
-.PHONY: lint-sh build release-build release-test lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
+.PHONY: test-sh lint-sh build release-build release-test lint test action-test e2e-inprocess e2e flows test-emulators-gcp test-emulators-aws aws-emulator-pin iac-lint iac-test iac-emulator-aws
 
 build:
 	go build -ldflags "-X main.version=$(VERSION)" -o bin/ibroker ./cmd/ibroker
@@ -27,6 +27,9 @@ release-test:
 lint-sh:
 	shellcheck -x -P SCRIPTDIR test/spikes/phase2/*.sh test/spikes/phase3/*.sh
 
+test-sh:
+	test/spikes/phase3/sp-19_test.sh
+
 lint: lint-sh
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
@@ -35,7 +38,7 @@ lint: lint-sh
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml templates/identity-broker-policy/.github/workflows/*.yml
 
-test: action-test release-test
+test: action-test release-test test-sh
 	go test -race ./...
 
 action-test:

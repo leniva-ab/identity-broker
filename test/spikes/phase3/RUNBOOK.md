@@ -21,7 +21,7 @@ Set up (the script reads these; it runs no cloud command itself):
 | `SPIKE_CONFIRM_PHASE3=1` | the owner is present |
 | `SP19_AUDIENCE` | the broker URL, the audience of the token |
 | `SP19_GCP_PROJECT`, `SP19_GCP_REGION` | a personal GCP project and Cloud Run region (GCP) |
-| `AWS_PROFILE=ibroker-sp19` | the only accepted AWS profile: a personal account, named profile; the default profile and ambient `AWS_ACCESS_KEY_ID` are refused |
+| `AWS_PROFILE=ibroker-sp19` | the only accepted AWS profile: a personal account, named profile; the default profile and ambient `AWS_ACCESS_KEY_ID` are refused, and `aws sts get-caller-identity --profile ibroker-sp19` must report exactly `SP19_AWS_ACCOUNT` |
 | `SP19_AWS_ACCOUNT`, `SP19_AWS_REGION` | the 12-digit account of that profile and the Lambda region (AWS) |
 
 Run, per provider (`gcp` or `aws`):
@@ -32,4 +32,14 @@ Run, per provider (`gcp` or `aws`):
    (`PARTIAL` after one provider, `PASS` after both).
 3. Run the clean-up commands at the end of the steps.
 
-Offline checks: `go test ./test/spikes/phase3/...` and `make lint-sh`.
+Notes:
+
+- `jq` is required (and `aws` for the AWS part). Every printed `aws` command carries `--profile ibroker-sp19`.
+- The Cloud Run service must stay private. Step 4 of the GCP steps fails if `allUsers` or `allAuthenticatedUsers` is bound.
+- The Lambda role has no policy: presigning needs none, so the function writes no logs. Attach
+  `AWSLambdaBasicExecutionRole` only if you need to debug, and delete `/aws/lambda/ibroker-sp19` afterwards.
+- Clean-up covers everything the steps create, including the Artifact Registry repository
+  `cloud-run-source-deploy` (with its image) and the `run-sources-<project>-<region>` bucket the source deploy leaves.
+- An exit 2 of the verifier (empty pipe, bad value) is recorded as an `ERROR` row and does not count as a failure.
+
+Offline checks: `go test ./test/spikes/phase3/...`, `make lint-sh`, and `make test-sh` (the guards and the verdict logic of `sp-19.sh`, with fake `aws` and verifier).

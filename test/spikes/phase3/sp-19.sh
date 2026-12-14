@@ -21,6 +21,7 @@ usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2; }
 guard() {
   [ "${SPIKE_CONFIRM_PHASE3:-}" = 1 ] || die "SP-19 touches real cloud accounts. Do it together with the owner, then set SPIKE_CONFIRM_PHASE3=1."
   [ -n "${SP19_AUDIENCE:-}" ] || die "set SP19_AUDIENCE to the broker URL (the audience of the token)"
+  need jq
   case $1 in
     gcp) : "${SP19_GCP_PROJECT:?set SP19_GCP_PROJECT}" "${SP19_GCP_REGION:?set SP19_GCP_REGION}" ;;
     aws)
@@ -28,6 +29,12 @@ guard() {
       [ "$AWS_PROFILE" = "$AWS_SPIKE_PROFILE" ] || die "AWS_PROFILE is '$AWS_PROFILE'; only '$AWS_SPIKE_PROFILE' (RUNBOOK) is accepted"
       [ -z "${AWS_ACCESS_KEY_ID:-}${AWS_SESSION_TOKEN:-}" ] || die "unset AWS_ACCESS_KEY_ID and AWS_SESSION_TOKEN: only the profile $AWS_SPIKE_PROFILE is used"
       : "${SP19_AWS_ACCOUNT:?set SP19_AWS_ACCOUNT (the 12-digit account of $AWS_SPIKE_PROFILE)}" "${SP19_AWS_REGION:?set SP19_AWS_REGION}"
+      need aws
+      # The profile name alone proves nothing: a work account could sit behind it.
+      local acct
+      acct=$(aws sts get-caller-identity --profile "$AWS_SPIKE_PROFILE" --query Account --output text 2>/dev/null) ||
+        die "aws sts get-caller-identity --profile $AWS_SPIKE_PROFILE failed; log in to that profile first"
+      [ "$acct" = "$SP19_AWS_ACCOUNT" ] || die "profile $AWS_SPIKE_PROFILE is account $acct, not SP19_AWS_ACCOUNT=$SP19_AWS_ACCOUNT; refusing"
       ;;
     *) usage ;;
   esac
@@ -70,13 +77,19 @@ Audience (the broker URL): $SP19_AUDIENCE
 3. Deploy it as the agent (IAM-protected, no public access):
    gcloud run deploy $SP19_NAME --project $p --region $r --source $OUT/gcp \\
      --service-account $sa --no-allow-unauthenticated --set-env-vars SP19_AUDIENCE=$SP19_AUDIENCE
-4. Fetch the token and verify it. The token goes through the pipe only:
+4. The service must be private: this command fails if allUsers or allAuthenticatedUsers is bound.
+   Only when it passes, fetch the token and verify it. The token goes through the pipe only:
+   gcloud run services get-iam-policy $SP19_NAME --project $p --region $r --format json |
+     jq -e '[.bindings[]?.members[]?] | any(. == "allUsers" or . == "allAuthenticatedUsers") | not' >/dev/null &&
    curl -fsS -H "Authorization: Bearer \$(gcloud auth print-identity-token)" \\
      "\$(gcloud run services describe $SP19_NAME --project $p --region $r --format 'value(status.url)')" |
      SPIKE_CONFIRM_PHASE3=1 $0 verify gcp
 5. Clean up:
    gcloud run services delete $SP19_NAME --project $p --region $r
    gcloud iam service-accounts delete $sa --project $p
+   The source deploy also left an image repository and a source bucket; delete both:
+   gcloud artifacts repositories delete cloud-run-source-deploy --project $p --location $r
+   gcloud storage rm -r gs://run-sources-$p-$r
 STEPS
 }
 
@@ -91,28 +104,50 @@ Registered identity (owner.yaml aws_role_arn, with a path): $role
 Audience (the broker URL): $SP19_AUDIENCE
 
 1. Create the agent role (with the path /spike/):
-   aws iam create-role --role-name $SP19_NAME --path /spike/ --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-   aws iam attach-role-policy --role-name $SP19_NAME --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+   aws iam --profile $AWS_SPIKE_PROFILE create-role --role-name $SP19_NAME --path /spike/ --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 2. Build the program:
    $0 build aws
 3. Create the function (wait until the role is usable; retry once on "cannot be assumed"):
-   aws lambda create-function --region $SP19_AWS_REGION --function-name $SP19_NAME --runtime provided.al2023 \\
+   aws lambda --profile $AWS_SPIKE_PROFILE create-function --region $SP19_AWS_REGION --function-name $SP19_NAME --runtime provided.al2023 \\
      --architectures arm64 --handler bootstrap --role $role --zip-file fileb://$OUT/aws/function.zip \\
      --environment 'Variables={SP19_AUDIENCE=$SP19_AUDIENCE}'
 4. Invoke it and verify the proof. The proof sits in a private temporary file, then the pipe, then is removed:
-   (umask 077; f=\$(mktemp); aws lambda invoke --region $SP19_AWS_REGION --function-name $SP19_NAME "\$f" >/dev/null &&
+   (umask 077; f=\$(mktemp); aws lambda --profile $AWS_SPIKE_PROFILE invoke --region $SP19_AWS_REGION --function-name $SP19_NAME "\$f" >/dev/null &&
      jq -r . "\$f" | SPIKE_CONFIRM_PHASE3=1 $0 verify aws; rm -f "\$f")
 5. Clean up:
-   aws lambda delete-function --region $SP19_AWS_REGION --function-name $SP19_NAME
-   aws iam detach-role-policy --role-name $SP19_NAME --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
-   aws iam delete-role --role-name $SP19_NAME
+   aws lambda --profile $AWS_SPIKE_PROFILE delete-function --region $SP19_AWS_REGION --function-name $SP19_NAME
+   aws iam --profile $AWS_SPIKE_PROFILE delete-role --role-name $SP19_NAME
+   aws logs --profile $AWS_SPIKE_PROFILE delete-log-group --log-group-name /aws/lambda/$SP19_NAME   # only exists if the role was given logging rights
+The role has no policy at all: presigning needs none, and the function logs nowhere.
 Run the commands with AWS_PROFILE=$AWS_SPIKE_PROFILE exported.
 STEPS
 }
 
+# run_verifier <provider> <registered>: SP19_VERIFIER replaces the Go command in offline tests.
+run_verifier() {
+  if [ -n "${SP19_VERIFIER:-}" ]; then
+    "$SP19_VERIFIER" -provider "$1" -audience "$SP19_AUDIENCE" -registered "$2"
+  else
+    (cd "$ROOT" && go run ./test/spikes/phase3/cmd/sp19verify -provider "$1" -audience "$SP19_AUDIENCE" -registered "$2")
+  fi
+}
+
+# provider_state <GCP|AWS>: PASS, FAIL or NONE from the latest row of that provider that is no ERROR row.
+provider_state() {
+  local row state=NONE
+  for row in "${SP_ROWS[@]}"; do
+    case $row in
+      "| ($1)"*"ERROR (exit 2)"*) ;;
+      "| ($1)"*"verdict: ACCEPTED; principal: "*"matches registered: true"*) state=PASS ;;
+      "| ($1)"*) state=FAIL ;;
+    esac
+  done
+  echo "$state"
+}
+
 # verify <gcp|aws>: stdin is the token or proof; only the verdict lines are kept.
 verify() {
-  need go
+  [ -n "${SP19_VERIFIER:-}" ] || need go
   local registered label out rc=0
   case $1 in
     gcp) registered=$(gcp_sa); label="(GCP) metadata ID token of $registered, audience $SP19_AUDIENCE, through agentid.NewGCP" ;;
@@ -121,18 +156,22 @@ verify() {
   export SP_KEEP=1
   sp_begin 19 "GCP and AWS accept the agent's cloud identity token" \
     "Real GCP (Cloud Run service) and real AWS (Lambda), set up with the owner (Phase 3 RUNBOOK). The cloud program is test/spikes/phase3/cmd/sp19mint, which calls agent.GCPTokenSource and agent.AWSTokenSource. Verification is test/spikes/phase3/cmd/sp19verify with agentid.NewGCP and agentid.NewAWS. The token is never stored or printed. Run in two parts; rows of an earlier part are kept."
-  out=$(cd "$ROOT" && go run ./test/spikes/phase3/cmd/sp19verify -provider "$1" -audience "$SP19_AUDIENCE" -registered "$registered") || rc=$?
-  [ -n "$out" ] || out="no verdict (exit $rc)"
-  sp_row "$label" "${out//$'\n'/; }"
-  local rows="${SP_ROWS[*]}" gcp=false aws=false
-  case $rows in *"(GCP)"*"verdict: ACCEPTED; principal: "*"matches registered: true"*) gcp=true ;; esac
-  case $rows in *"(AWS)"*"verdict: ACCEPTED; principal: "*"matches registered: true"*) aws=true ;; esac
-  if [ "$rc" != 0 ]; then
-    sp_end FAIL "$1 did not accept the identity as §10 describes. Open: fix §10 or the agent's token source before Phase 3 is closed."
-  elif [ "$gcp" = true ] && [ "$aws" = true ]; then
+  out=$(run_verifier "$1" "$registered") || rc=$?
+  if [ "$rc" = 2 ]; then
+    # Exit 2 is an operator error (empty stdin, bad flags): no verdict about the cloud.
+    sp_row "$label" "ERROR (exit 2): no verdict; check the pipe into verify and the SP19_* values"
+  else
+    [ -n "$out" ] || out="no verdict (exit $rc)"
+    sp_row "$label" "${out//$'\n'/; }"
+  fi
+  local g a
+  g=$(provider_state GCP) a=$(provider_state AWS)
+  if [ "$g" = FAIL ] || [ "$a" = FAIL ]; then
+    sp_end FAIL "A provider did not accept the identity as §10 describes. Open: fix §10 or the agent's token source before Phase 3 is closed."
+  elif [ "$g" = PASS ] && [ "$a" = PASS ]; then
     sp_end PASS "GCP and AWS accept the tokens as §10 describes: the ID token with the broker URL as audience matches the registered service account, and the presigned GetCallerIdentity with the signed X-Ibroker-Audience header matches the registered role ARN with the IAM path stripped."
   else
-    sp_end PARTIAL "$1 passed; the other provider is open."
+    sp_end PARTIAL "GCP: $g, AWS: $a. A provider that is not PASS is open."
   fi
   return "$rc"
 }
