@@ -72,8 +72,9 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 	if cfg.Mode == "onboarding" || cfg.Mode == "combined" {
 		if ad.Slots != nil {
 			for _, o := range cfg.Owners {
-				for role := range b.ByOwner[o.OwnerID].Manifests {
-					ref := config.KeyRef(o.OwnerID, role)
+				bundle := b.ByOwner[o.OwnerID]
+				for role := range bundle.Manifests {
+					ref := config.KeyRefFor(&bundle.Owner, cfg.GCP.KeyRing, o.OwnerID, role)
 					ad.Slots.Create(ref)
 					ad.Slots.Create(ref + "-next")
 				}

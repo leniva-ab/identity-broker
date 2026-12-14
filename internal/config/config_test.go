@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/leniva-ab/identity-broker/internal/policy"
 )
 
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -215,5 +217,45 @@ gcp:
 	if g.Project != "my-proj" || g.KeyRing != "projects/my-proj/locations/europe-north1/keyRings/ibroker" ||
 		g.FirestorePrefix != "ibroker_" || g.LogName != "audit" {
 		t.Fatalf("gcp section: %+v", g)
+	}
+}
+
+func TestKeyRefForGCPOwnerRing(t *testing.T) {
+	o := &policy.Owner{Custody: &policy.Custody{GCPKeyRing: "projects/o/locations/europe-north1/keyRings/own"}}
+	got := KeyRefFor(o, "projects/d/locations/l/keyRings/dep", 42, "release")
+	if want := "projects/o/locations/europe-north1/keyRings/own/cryptoKeys/42-release"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	if got, want := SecretNameForKey(got), "projects/o/secrets/42-release-webhook"; got != want {
+		t.Errorf("secret %q want %q", got, want)
+	}
+}
+
+func TestKeyRefForAWSOwnerAccount(t *testing.T) {
+	o := &policy.Owner{Custody: &policy.Custody{AWSRegion: "eu-north-1", AWSAccount: "123456789012"}}
+	got := KeyRefFor(o, "", 42, "release")
+	if want := "arn:aws:kms:eu-north-1:123456789012:alias/42-release"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	if got, want := SecretNameForKey(got), "arn:aws:secretsmanager:eu-north-1:123456789012:secret:42-release-webhook"; got != want {
+		t.Errorf("secret %q want %q", got, want)
+	}
+}
+
+func TestKeyRefForDefault(t *testing.T) {
+	ring := "projects/d/locations/l/keyRings/dep"
+	for _, o := range []*policy.Owner{nil, {}, {Custody: &policy.Custody{}}} {
+		if got, want := KeyRefFor(o, ring, 42, "release"), ring+"/cryptoKeys/42-release"; got != want {
+			t.Errorf("got %q want %q", got, want)
+		}
+		if got := KeyRefFor(o, "", 42, "release"); got != "42-release" {
+			t.Errorf("local got %q", got)
+		}
+	}
+	if got := SecretNameForKey("42-release-next"); got != "42-release-next-webhook" {
+		t.Errorf("bare secret %q", got)
+	}
+	if got, want := SecretNameForKey(ring+"/cryptoKeys/42-release-next"), "projects/d/secrets/42-release-next-webhook"; got != want {
+		t.Errorf("rotation secret %q want %q", got, want)
 	}
 }

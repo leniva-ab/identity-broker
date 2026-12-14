@@ -263,8 +263,13 @@ func (f *fx) setConv(c core.Conversion) string {
 	return code
 }
 
+// ref is the key reference the service resolves for role from the fixture's bundle.
+func (f *fx) ref(role string) string {
+	return config.KeyRefFor(&f.bundle.Owner, f.cfg.GCP.KeyRing, ownerID, role)
+}
+
 func (f *fx) emptySlot(role string) string {
-	ref := config.KeyRef(ownerID, role)
+	ref := f.ref(role)
 	f.kc.Create(ref)
 	return ref
 }
@@ -762,10 +767,10 @@ func TestRotationKeepsLiveWebhookSecret(t *testing.T) {
 	if err != nil || string(got) != string(old.WebhookSecret) {
 		t.Fatalf("live secret changed: %v", err)
 	}
-	if config.SecretNameForKey(base) != config.SecretName(ownerID, "deps-approve") {
+	if config.SecretNameForKey(base) != config.SecretNameForKey(f.ref("deps-approve")) {
 		t.Fatal("base slot name must equal SecretName")
 	}
-	gotNext, err := f.sec.Get(ctx, base+"-next-webhook")
+	gotNext, err := f.sec.Get(ctx, config.SecretNameForKey(base+"-next"))
 	if err != nil || string(gotNext) != want {
 		t.Fatalf("next secret: %v", err)
 	}
@@ -951,7 +956,7 @@ func TestWebhookSecretStoredOnlyForWebhookRoles(t *testing.T) {
 	f.emptySlot("deps-approve")
 
 	rel, _ := f.onboard("release", 920, 0)
-	if _, err := f.sec.Get(ctx, config.SecretName(ownerID, "release")); !errors.Is(err, core.ErrNotFound) {
+	if _, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("release"))); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("non-webhook role stored a secret: %v", err)
 	}
 	if len(rel.WebhookSecret) != 0 {
@@ -959,7 +964,7 @@ func TestWebhookSecretStoredOnlyForWebhookRoles(t *testing.T) {
 	}
 
 	dep, _ := f.onboard("deps-approve", 921, 1)
-	got, err := f.sec.Get(ctx, config.SecretName(ownerID, "deps-approve"))
+	got, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("deps-approve")))
 	if err != nil || string(got) != string(dep.WebhookSecret) {
 		t.Fatalf("webhook secret not stored: %v", err)
 	}
@@ -979,7 +984,7 @@ func TestWebhookSecretValueRoundTrip(t *testing.T) {
 	if be := f.svc.Callback(ctx, f.setConv(c), state); be != nil {
 		t.Fatal(be)
 	}
-	got, err := f.sec.Get(ctx, config.SecretName(ownerID, "deps-approve"))
+	got, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("deps-approve")))
 	if err != nil || string(got) != want {
 		t.Fatalf("stored secret mismatch: %v", err)
 	}
@@ -1216,7 +1221,7 @@ func TestNoKeyMaterialInAuditOrErrors(t *testing.T) {
 	// Import failure path.
 	f.custo = failImport{KeyCustody: f.kc, err: errors.New("import refused")}
 	f.build()
-	f.kc.Create(config.KeyRef(ownerID, "reader"))
+	f.kc.Create(f.ref("reader"))
 	st3 := f.mustStart("reader", false)
 	c3 := f.conversion("reader", 952, k, pkcs1PEM(k))
 	secretsSeen = append(secretsSeen, string(c3.ClientSecret))

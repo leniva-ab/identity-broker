@@ -112,3 +112,23 @@ func TestBadNames(t *testing.T) {
 		t.Fatalf("bad names reached the API: %v", *calls)
 	}
 }
+
+func TestSecretARNName(t *testing.T) {
+	arn := "arn:aws:secretsmanager:eu-north-1:123456789012:secret:42-release-webhook"
+	if err := checkName(arn); err != nil {
+		t.Fatal(err)
+	}
+	if got := createName(arn); got != "42-release-webhook" {
+		t.Fatalf("createName=%q", got)
+	}
+	if err := checkName("arn:aws:s3:::b"); err == nil {
+		t.Fatal("foreign ARN must be rejected")
+	}
+	s, calls := newStub(t, map[string][]reply{"PutSecretValue": {notFound}, "CreateSecret": {ok}})
+	if err := s.Put(context.Background(), arn, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(*calls, ","); got != "PutSecretValue,CreateSecret" {
+		t.Fatalf("calls=%s", got)
+	}
+}

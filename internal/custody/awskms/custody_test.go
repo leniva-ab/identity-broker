@@ -128,3 +128,15 @@ func TestImportRejectsNonRSA2048BeforeAnyCall(t *testing.T) {
 		t.Fatalf("3072 key: %v", err)
 	}
 }
+
+func TestAbsoluteAliasRef(t *testing.T) {
+	good := "arn:aws:kms:eu-north-1:123456789012:alias/42-release"
+	if got, err := alias(good); err != nil || got != good {
+		t.Fatalf("alias(%q) = %q, %v", good, got, err)
+	}
+	for _, ref := range []string{"arn:aws:kms:eu-north-1:123:alias/x", "arn:aws:kms:eu-north-1:123456789012:key/abc", "arn:aws:s3:::b"} {
+		if _, err := alias(ref); err == nil {
+			t.Errorf("ref %q must be rejected", ref)
+		}
+	}
+}

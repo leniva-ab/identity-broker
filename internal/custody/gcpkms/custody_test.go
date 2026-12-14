@@ -230,3 +230,18 @@ func TestSignErrorInvalidatesCache_FakeServer(t *testing.T) {
 		t.Fatal("no enabled version must fail")
 	}
 }
+
+func TestAbsoluteKeyRef_FakeServer(t *testing.T) {
+	f, c := newFakeKMS(t)
+	f.createKey("k")
+	kc := NewWithClient(c, "projects/other/locations/l/keyRings/r")
+	st, err := kc.Describe(context.Background(), testKeyRing+"/cryptoKeys/k")
+	if err != nil || st != core.KeyEmpty {
+		t.Fatalf("absolute ref in another ring: state %v, err %v", st, err)
+	}
+	for _, ref := range []string{"projects/p/keyRings/r/cryptoKeys/k", testKeyRing + "/cryptoKeys/a/b", testKeyRing + "/cryptoKeys/.."} {
+		if _, err := kc.Describe(context.Background(), ref); err == nil {
+			t.Errorf("ref %q must be rejected", ref)
+		}
+	}
+}

@@ -163,3 +163,22 @@ func TestBadNames_FakeServer(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsoluteSecretName(t *testing.T) {
+	f, c := newFakeSM(t)
+	s := NewWithClient(c, testProject)
+	name := "projects/owner/secrets/42-release-webhook"
+	if err := s.Put(context.Background(), name, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.secrets[name]; !ok {
+		t.Fatalf("secret not stored under owner project: %v", f.secrets)
+	}
+	got, err := s.Get(context.Background(), name)
+	if err != nil || string(got) != "v" {
+		t.Fatalf("get = %q, %v", got, err)
+	}
+	if err := checkName("projects/o/other/x"); err == nil {
+		t.Fatal("malformed absolute name must be rejected")
+	}
+}

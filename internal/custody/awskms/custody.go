@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -35,7 +36,17 @@ func New(cfg aws.Config) *Custody { return NewWithClient(kms.NewFromConfig(cfg))
 // NewWithClient wraps an existing client.
 func NewWithClient(c *kms.Client) *Custody { return &Custody{client: c} }
 
+var absAliasRe = regexp.MustCompile(`^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:alias/[A-Za-z0-9_-]+$`)
+
+// alias resolves keyRef to a key id KMS accepts: an alias ARN stays as is, a bare name becomes
+// alias/<name> in the client's own account and region.
 func alias(keyRef string) (string, error) {
+	if strings.HasPrefix(keyRef, "arn:") {
+		if !absAliasRe.MatchString(keyRef) {
+			return "", fmt.Errorf("invalid key ref %q", keyRef)
+		}
+		return keyRef, nil
+	}
 	if keyRef == "" || strings.ContainsAny(keyRef, "/ :") || strings.HasPrefix(keyRef, ".") {
 		return "", fmt.Errorf("invalid key ref %q", keyRef)
 	}

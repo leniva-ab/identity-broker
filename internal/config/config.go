@@ -247,9 +247,42 @@ func (c *Config) Owner(id int64) (OwnerConfig, bool) {
 // KeyRef names the KMS key of an (owner, role).
 func KeyRef(ownerID int64, role string) string { return fmt.Sprintf("%d-%s", ownerID, role) }
 
+// KeyRefFor resolves the key reference of an (owner, role): the owner's custody location when
+// its bundle sets one, else deployDefault (the deployment's GCP key ring), else the bare name.
+func KeyRefFor(o *policy.Owner, deployDefault string, ownerID int64, role string) string {
+	name := KeyRef(ownerID, role)
+	if o != nil && o.Custody != nil {
+		c := o.Custody
+		switch {
+		case c.GCPKeyRing != "":
+			return c.GCPKeyRing + "/cryptoKeys/" + name
+		case c.AWSRegion != "" && c.AWSAccount != "":
+			return "arn:aws:kms:" + c.AWSRegion + ":" + c.AWSAccount + ":alias/" + name
+		}
+	}
+	if deployDefault != "" {
+		return deployDefault + "/cryptoKeys/" + name
+	}
+	return name
+}
+
 // SecretName names the webhook secret of an (owner, role).
 func SecretName(ownerID int64, role string) string { return SecretNameForKey(KeyRef(ownerID, role)) }
 
 // SecretNameForKey names the webhook secret that belongs to the App whose key sits in keyRef,
 // so a rotation never overwrites the live App's secret.
-func SecretNameForKey(keyRef string) string { return keyRef + "-webhook" }
+// An absolute key reference yields an absolute secret in the same owner location: a GCP
+// "projects/<P>/secrets/<name>-webhook" or an AWS Secrets Manager ARN.
+func SecretNameForKey(keyRef string) string {
+	if i := strings.Index(keyRef, "/cryptoKeys/"); strings.HasPrefix(keyRef, "projects/") && i > 0 {
+		if parts := strings.SplitN(keyRef, "/", 3); len(parts) == 3 {
+			return parts[0] + "/" + parts[1] + "/secrets/" + keyRef[i+len("/cryptoKeys/"):] + "-webhook"
+		}
+	}
+	if rest, ok := strings.CutPrefix(keyRef, "arn:aws:kms:"); ok {
+		if p := strings.SplitN(rest, ":", 3); len(p) == 3 && strings.HasPrefix(p[2], "alias/") {
+			return "arn:aws:secretsmanager:" + p[0] + ":" + p[1] + ":secret:" + strings.TrimPrefix(p[2], "alias/") + "-webhook"
+		}
+	}
+	return keyRef + "-webhook"
+}

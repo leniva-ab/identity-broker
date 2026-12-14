@@ -157,7 +157,7 @@ func (s *Service) Start(ctx context.Context, rawOIDC, role string, rotate bool) 
 		return "", be
 	}
 
-	keyRef, be := s.chooseKeyRef(ctx, owner, role, rotate)
+	keyRef, be := s.chooseKeyRef(ctx, c.bundle, owner, role, rotate)
 	if be != nil {
 		return deny(be)
 	}
@@ -264,8 +264,8 @@ func anchorMatches(oc config.OwnerConfig, c core.Claims) bool {
 
 // chooseKeyRef picks the custody slot the App's key will be imported into. A rotation uses
 // the pre-created "-next" slot so the live key keeps signing until the new App takes over.
-func (s *Service) chooseKeyRef(ctx context.Context, owner int64, role string, rotate bool) (string, *core.BrokerError) {
-	ref := config.KeyRef(owner, role)
+func (s *Service) chooseKeyRef(ctx context.Context, bundle *policy.Bundle, owner int64, role string, rotate bool) (string, *core.BrokerError) {
+	ref := config.KeyRefFor(&bundle.Owner, s.d.Config.GCP.KeyRing, owner, role)
 	reg, found, err := s.d.Store.GetRegistration(ctx, owner, role)
 	if err != nil {
 		return "", unavailable(err, core.ReasonStoreUnavailable)
@@ -277,7 +277,7 @@ func (s *Service) chooseKeyRef(ctx context.Context, owner int64, role string, ro
 			return "", be
 		}
 		// Alternate between the two slots so the live key is never the target.
-		if reg.KeyRef != ref+nextSuffix {
+		if !strings.HasSuffix(reg.KeyRef, nextSuffix) {
 			ref += nextSuffix
 		}
 	} else if found && reg.Status == "registered" {

@@ -28,11 +28,22 @@ func New(cfg aws.Config) *Store { return NewWithClient(secretsmanager.NewFromCon
 // NewWithClient wraps an existing client.
 func NewWithClient(c *secretsmanager.Client) *Store { return &Store{client: c} }
 
+var arnRe = regexp.MustCompile(`^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:([A-Za-z0-9_-]{1,255})$`)
+
+// checkName accepts a bare secret name or a secret ARN without the random suffix.
 func checkName(name string) error {
-	if !nameRe.MatchString(name) {
+	if !nameRe.MatchString(name) && !arnRe.MatchString(name) {
 		return fmt.Errorf("invalid secret name %q", name)
 	}
 	return nil
+}
+
+// createName is the name CreateSecret takes: the last part of an ARN, else name itself.
+func createName(name string) string {
+	if m := arnRe.FindStringSubmatch(name); m != nil {
+		return m[1]
+	}
+	return name
 }
 
 func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
@@ -66,7 +77,7 @@ func (s *Store) Put(ctx context.Context, name string, value []byte) error {
 	}
 	err := put()
 	if awsx.Code(err) == "ResourceNotFoundException" {
-		_, cerr := s.client.CreateSecret(ctx, &secretsmanager.CreateSecretInput{Name: aws.String(name), SecretBinary: value})
+		_, cerr := s.client.CreateSecret(ctx, &secretsmanager.CreateSecretInput{Name: aws.String(createName(name)), SecretBinary: value})
 		switch {
 		case cerr == nil:
 			return nil

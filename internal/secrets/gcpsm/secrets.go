@@ -45,19 +45,31 @@ func NewWithClient(c *secretmanager.Client, project string) *Store {
 // Close releases the client.
 func (s *Store) Close() error { return s.client.Close() }
 
+var absRe = regexp.MustCompile(`^(projects/[A-Za-z0-9_.:-]+)/secrets/([A-Za-z0-9_-]{1,255})$`)
+
 func checkName(name string) error {
-	if !nameRe.MatchString(name) {
+	if !nameRe.MatchString(name) && !absRe.MatchString(name) {
 		return fmt.Errorf("invalid secret name %q", name)
 	}
 	return nil
+}
+
+// locate returns the project, secret id and full secret path of name: a bare name lives in
+// the store's project, a "projects/<P>/secrets/<id>" name in the owner's.
+func (s *Store) locate(name string) (project, id, path string) {
+	if m := absRe.FindStringSubmatch(name); m != nil {
+		return m[1], m[2], name
+	}
+	return s.project, name, s.project + "/secrets/" + name
 }
 
 func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
 	if err := checkName(name); err != nil {
 		return nil, err
 	}
+	_, _, path := s.locate(name)
 	resp, err := s.client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{
-		Name: s.project + "/secrets/" + name + "/versions/latest",
+		Name: path + "/versions/latest",
 	})
 	if gcpx.Is(err, codes.NotFound) {
 		return nil, fmt.Errorf("secret %q: %w", name, core.ErrNotFound)
@@ -76,7 +88,7 @@ func (s *Store) Put(ctx context.Context, name string, value []byte) error {
 	if err := checkName(name); err != nil {
 		return err
 	}
-	parent := s.project + "/secrets/" + name
+	project, id, parent := s.locate(name)
 	crc := int64(crc32.Checksum(value, crcTable))
 	add := func() error {
 		_, err := s.client.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
@@ -91,7 +103,7 @@ func (s *Store) Put(ctx context.Context, name string, value []byte) error {
 	err := add()
 	if gcpx.Is(err, codes.NotFound) {
 		_, cerr := s.client.CreateSecret(ctx, &secretmanagerpb.CreateSecretRequest{
-			Parent: s.project, SecretId: name,
+			Parent: project, SecretId: id,
 			Secret: &secretmanagerpb.Secret{Replication: &secretmanagerpb.Replication{
 				Replication: &secretmanagerpb.Replication_Automatic_{Automatic: &secretmanagerpb.Replication_Automatic{}},
 			}},

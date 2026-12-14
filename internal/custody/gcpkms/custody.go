@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -107,11 +108,22 @@ func (k *Custody) Close() error { return k.client.Close() }
 
 var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
-func (k *Custody) keyName(keyRef string) (string, error) {
-	if keyRef == "" || keyRef == "." || keyRef == ".." || strings.ContainsAny(keyRef, "/ ") {
-		return "", fmt.Errorf("invalid key ref %q", keyRef)
+var absKeyRe = regexp.MustCompile(`^(projects/[A-Za-z0-9_.:-]+/locations/[A-Za-z0-9_-]+/keyRings/[A-Za-z0-9_-]+)/cryptoKeys/[A-Za-z0-9_-]+$`)
+
+// keyName resolves keyRef to a crypto key name and the key ring that holds it. A reference
+// containing "/" is an absolute key name in the owner's ring; a bare name lives in k.keyRing.
+func (k *Custody) keyName(keyRef string) (name, ring string, err error) {
+	if strings.Contains(keyRef, "/") {
+		m := absKeyRe.FindStringSubmatch(keyRef)
+		if m == nil {
+			return "", "", fmt.Errorf("invalid key ref %q", keyRef)
+		}
+		return keyRef, m[1], nil
 	}
-	return k.keyRing + "/cryptoKeys/" + keyRef, nil
+	if keyRef == "" || keyRef == "." || keyRef == ".." || strings.ContainsAny(keyRef, "/ ") {
+		return "", "", fmt.Errorf("invalid key ref %q", keyRef)
+	}
+	return k.keyRing + "/cryptoKeys/" + keyRef, k.keyRing, nil
 }
 
 // versions lists the versions of a key; exists is false when the key itself is missing.
@@ -145,7 +157,7 @@ func enabled(vs []*kmspb.CryptoKeyVersion) []*kmspb.CryptoKeyVersion {
 }
 
 func (k *Custody) Describe(ctx context.Context, keyRef string) (core.KeyState, error) {
-	name, err := k.keyName(keyRef)
+	name, _, err := k.keyName(keyRef)
 	if err != nil {
 		return core.KeyMissing, err
 	}
@@ -194,7 +206,7 @@ func (k *Custody) forget(keyRef string) {
 }
 
 func (k *Custody) SignPKCS1v15SHA256(ctx context.Context, keyRef string, digest [32]byte) ([]byte, error) {
-	name, err := k.keyName(keyRef)
+	name, _, err := k.keyName(keyRef)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +241,7 @@ func (k *Custody) SignPKCS1v15SHA256(ctx context.Context, keyRef string, digest 
 // Import wraps pkcs8DER for a fresh import job and imports it as the first version of an
 // empty key. It fails if the key is missing or already has an enabled version.
 func (k *Custody) Import(ctx context.Context, keyRef string, pkcs8DER []byte) error {
-	name, err := k.keyName(keyRef)
+	name, ring, err := k.keyName(keyRef)
 	if err != nil {
 		return err
 	}
@@ -261,7 +273,7 @@ func (k *Custody) Import(ctx context.Context, keyRef string, pkcs8DER []byte) er
 	}
 	jobID := fmt.Sprintf("ibroker-%d-%s", time.Now().Unix(), hex.EncodeToString(idRand[:]))
 	job, err := k.client.CreateImportJob(ctx, &kmspb.CreateImportJobRequest{
-		Parent:      k.keyRing,
+		Parent:      ring,
 		ImportJobId: jobID,
 		ImportJob: &kmspb.ImportJob{
 			ImportMethod:    kmspb.ImportJob_RSA_OAEP_3072_SHA256_AES_256,
