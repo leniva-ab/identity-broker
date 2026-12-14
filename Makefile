@@ -25,7 +25,7 @@ release-test:
 	test/release/release_build_test.sh
 
 lint-sh:
-	shellcheck -x -P SCRIPTDIR test/spikes/phase2/*.sh
+	shellcheck -x -P SCRIPTDIR test/spikes/phase2/*.sh test/spikes/phase3/*.sh
 
 lint: lint-sh
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
