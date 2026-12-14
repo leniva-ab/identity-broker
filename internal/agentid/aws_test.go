@@ -115,22 +115,72 @@ func TestAWSDefaultHostAllowlist(t *testing.T) {
 }
 
 func TestAWSRejectsNonRoleAndRedirect(t *testing.T) {
+	signedQ := "/?Action=GetCallerIdentity&X-Amz-SignedHeaders=host%3Bx-ibroker-audience"
+	hdr := map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": brokerURL}
+
 	var hits atomic.Int32
 	srv, client, allow := stsServer(t, "arn:aws:iam::123456789012:user/bob", &hits)
 	v := newAWS(brokerURL, client, allow)
-	tok := presigned(t, srv.URL+"/?Action=GetCallerIdentity", "POST", map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": brokerURL})
-	if _, err := v.Verify(context.Background(), tok); err == nil {
+	if _, err := v.Verify(context.Background(), presigned(t, srv.URL+signedQ, "POST", hdr)); err == nil {
 		t.Fatal("iam user accepted as role")
 	}
+	if hits.Load() != 1 {
+		t.Fatalf("iam-user case did not reach the ARN check: %d hits", hits.Load())
+	}
 
+	var first, followed atomic.Int32
 	redir := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "https://evil.example/", http.StatusFound)
+		if r.URL.Path == "/followed" {
+			followed.Add(1)
+			return
+		}
+		first.Add(1)
+		http.Redirect(w, r, "/followed", http.StatusFound)
 	}))
 	t.Cleanup(redir.Close)
 	ru, _ := url.Parse(redir.URL)
 	v = newAWS(brokerURL, redir.Client(), func(h string) bool { return h == ru.Host })
-	if _, err := v.Verify(context.Background(), presigned(t, redir.URL+"/?Action=GetCallerIdentity", "POST", nil)); err == nil {
-		t.Fatal("redirect followed")
+	if _, err := v.Verify(context.Background(), presigned(t, redir.URL+signedQ, "POST", hdr)); err == nil {
+		t.Fatal("redirect accepted")
+	}
+	if first.Load() != 1 || followed.Load() != 0 {
+		t.Fatalf("first=%d followed=%d", first.Load(), followed.Load())
+	}
+}
+
+func TestAWSAmbiguousProofs(t *testing.T) {
+	var hits atomic.Int32
+	srv, client, allow := stsServer(t, "arn:aws:sts::123456789012:assumed-role/agent/s", &hits)
+	v := newAWS(brokerURL, client, allow)
+	base := srv.URL + "/?Action=GetCallerIdentity"
+	sq := "&X-Amz-SignedHeaders=x-ibroker-audience"
+	auth := "AWS4-HMAC-SHA256 Credential=x, SignedHeaders=x-ibroker-audience, Signature=y"
+	h := func(extra map[string]string) map[string]string {
+		m := map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": brokerURL}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	cases := map[string]string{
+		"case-variant audience": presigned(t, base+sq, "POST", h(map[string]string{"x-ibroker-audience": "https://evil.example"})),
+		"case-variant date":     presigned(t, base+sq, "POST", h(map[string]string{"x-amz-date": "y"})),
+		"both signing sources":  presigned(t, base+sq, "POST", h(map[string]string{"Authorization": auth})),
+		"two query values":      presigned(t, base+sq+sq, "POST", h(nil)),
+		"two SignedHeaders=":    presigned(t, base, "POST", h(map[string]string{"Authorization": auth + ", SignedHeaders=host"})),
+		"no signing source":     presigned(t, base, "POST", h(nil)),
+	}
+	for name, tok := range cases {
+		if _, err := v.Verify(context.Background(), tok); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("ambiguous proof reached the server: %d", hits.Load())
+	}
+	// lower-case header names from the agent are fine when unique
+	if _, err := v.Verify(context.Background(), presigned(t, base+sq, "POST", map[string]string{"x-amz-date": "x", "x-ibroker-audience": brokerURL})); err != nil {
+		t.Fatal(err)
 	}
 }
 

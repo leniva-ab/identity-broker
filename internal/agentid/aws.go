@@ -89,16 +89,16 @@ func (a aws) Verify(ctx context.Context, raw string) (Principal, error) {
 	var out struct {
 		XMLName xml.Name `xml:"https://sts.amazonaws.com/doc/2011-06-15/ GetCallerIdentityResponse"`
 		Results []struct {
-			Arn string `xml:"Arn"`
+			Arns []string `xml:"Arn"`
 		} `xml:"GetCallerIdentityResult"`
 	}
 	if err := xml.Unmarshal(body, &out); err != nil {
 		return Principal{}, invalid("sts response is not a GetCallerIdentityResponse")
 	}
-	if len(out.Results) != 1 {
+	if len(out.Results) != 1 || len(out.Results[0].Arns) != 1 {
 		return Principal{}, invalid("sts response must hold one result")
 	}
-	role, err := roleARN(strings.TrimSpace(out.Results[0].Arn))
+	role, err := roleARN(strings.TrimSpace(out.Results[0].Arns[0]))
 	if err != nil {
 		return Principal{}, err
 	}
@@ -113,7 +113,11 @@ func (a aws) request(ctx context.Context, pr proof) (*http.Request, error) {
 	if u.Query().Get("Action") != "GetCallerIdentity" {
 		return nil, invalid("aws proof is not GetCallerIdentity")
 	}
-	if err := a.checkAudience(u, pr.Headers); err != nil {
+	headers, err := canonicalHeaders(pr.Headers)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.checkAudience(u, headers); err != nil {
 		return nil, err
 	}
 	method := pr.Method
@@ -123,15 +127,12 @@ func (a aws) request(ctx context.Context, pr proof) (*http.Request, error) {
 	if method != http.MethodPost && method != http.MethodGet {
 		return nil, invalid("aws proof method not allowed")
 	}
-	if len(pr.Headers) > maxHeaders {
-		return nil, invalid("aws proof has too many headers")
-	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
 		return nil, invalid("aws proof url is malformed")
 	}
-	for k, v := range pr.Headers {
-		if strings.EqualFold(k, "host") {
+	for k, v := range headers {
+		if k == "Host" {
 			continue
 		}
 		req.Header.Set(k, v)
@@ -152,24 +153,44 @@ func roleARN(arn string) (string, error) {
 	return "arn:" + parts[1] + ":iam::" + parts[4] + ":role/" + res[1], nil
 }
 
-func (a aws) checkAudience(u *url.URL, headers map[string]string) error {
-	var value string
-	var found bool
-	for k, v := range headers {
-		if strings.EqualFold(k, audienceHeader) {
-			value, found = v, true
-		}
+// canonicalHeaders folds header names once, so the check and the forwarded request see the same map.
+func canonicalHeaders(in map[string]string) (map[string]string, error) {
+	if len(in) > maxHeaders {
+		return nil, invalid("aws proof has too many headers")
 	}
-	if !found || a.audience == "" || value != a.audience {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		ck := http.CanonicalHeaderKey(k)
+		if _, dup := out[ck]; dup {
+			return nil, invalid("aws proof repeats a header")
+		}
+		out[ck] = v
+	}
+	return out, nil
+}
+
+func (a aws) checkAudience(u *url.URL, headers map[string]string) error {
+	if value, found := headers[audienceHeader]; !found || a.audience == "" || value != a.audience {
 		return invalid("aws proof audience mismatch")
 	}
-	signed := u.Query().Get("X-Amz-SignedHeaders")
-	for k, v := range headers {
-		if strings.EqualFold(k, "Authorization") {
-			if _, rest, ok := strings.Cut(v, "SignedHeaders="); ok {
-				signed, _, _ = strings.Cut(rest, ",")
-			}
+	var signed string
+	sources := 0
+	if q := u.Query()["X-Amz-SignedHeaders"]; len(q) > 0 {
+		if len(q) > 1 {
+			return invalid("aws proof repeats X-Amz-SignedHeaders")
 		}
+		signed, sources = q[0], sources+1
+	}
+	if auth, ok := headers["Authorization"]; ok && strings.Contains(auth, "SignedHeaders=") {
+		parts := strings.Split(auth, "SignedHeaders=")
+		if len(parts) > 2 {
+			return invalid("aws proof repeats SignedHeaders")
+		}
+		signed, _, _ = strings.Cut(parts[1], ",")
+		sources++
+	}
+	if sources != 1 {
+		return invalid("aws proof must sign headers exactly once")
 	}
 	for _, h := range strings.Split(signed, ";") {
 		if strings.EqualFold(strings.TrimSpace(h), audienceHeader) {
