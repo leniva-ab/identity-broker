@@ -145,6 +145,7 @@ func (c *Client) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, er
 			ID    int64  `json:"id"`
 			Login string `json:"login"`
 			Type  string `json:"type"`
+			Slug  string `json:"slug"`
 		} `json:"owner"`
 		Permissions map[string]string `json:"permissions"`
 		Events      []string          `json:"events"`
@@ -158,8 +159,13 @@ func (c *Client) AppForJWT(ctx context.Context, appJWT string) (core.AppInfo, er
 	if out.ID <= 0 {
 		return core.AppInfo{}, errors.New("github: incomplete app response")
 	}
+	ownerType := out.Owner.Type
+	if out.Owner.Slug != "" && out.Owner.Login == "" {
+		// GitHub's enterprise owner object has a slug and neither login nor type.
+		ownerType = "Enterprise"
+	}
 	return core.AppInfo{
-		ID: out.ID, OwnerID: out.Owner.ID, OwnerType: out.Owner.Type, OwnerLogin: out.Owner.Login,
+		ID: out.ID, OwnerID: out.Owner.ID, OwnerType: ownerType, OwnerLogin: out.Owner.Login, OwnerSlug: out.Owner.Slug,
 		Slug: out.Slug, ClientID: out.ClientID, Permissions: core.Permissions(out.Permissions), Events: out.Events,
 	}, nil
 }

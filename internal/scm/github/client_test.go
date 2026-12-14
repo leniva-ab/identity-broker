@@ -392,3 +392,13 @@ func TestAppForJWT(t *testing.T) {
 		t.Fatalf("bad jwt: %v", err)
 	}
 }
+
+func TestAppForJWTEnterpriseOwner(t *testing.T) {
+	e := setup(t)
+	want := core.AppInfo{ID: appID, OwnerID: 5, OwnerType: "Enterprise", OwnerSlug: "acme-ent", Slug: "ent-installer", ClientID: "Iv1.x"}
+	e.fake.SetApp(appID, want)
+	got, err := e.c.AppForJWT(context.Background(), e.jwt)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+}

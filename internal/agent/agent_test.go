@@ -419,7 +419,7 @@ func installerClaim() map[string]any {
 
 func (f *fx) trustInstaller(mut func(*core.AppInfo)) {
 	f.t.Helper()
-	info := core.AppInfo{ID: 900, OwnerID: 5, OwnerType: "Enterprise", OwnerLogin: enterprise, Slug: "ent-installer", ClientID: "Iv1.inst"}
+	info := core.AppInfo{ID: 900, OwnerID: 5, OwnerType: "Enterprise", OwnerSlug: enterprise, Slug: "ent-installer", ClientID: "Iv1.inst"}
 	if mut != nil {
 		mut(&info)
 	}
@@ -499,8 +499,8 @@ func TestAgentUploadRefusals(t *testing.T) { // A-41
 	}{
 		"state not claimable": {state: "wrong", appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }},
 		"claim refused":       {state: state, appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }, claimStatus: 403},
-		"other enterprise":    {state: state, appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }, app: func(a *core.AppInfo) { a.OwnerLogin = "rival" }},
-		"org owned app":       {state: state, appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }, app: func(a *core.AppInfo) { a.OwnerType = "Organization" }},
+		"other enterprise":    {state: state, appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }, app: func(a *core.AppInfo) { a.OwnerSlug = "rival" }},
+		"org owned app":       {state: state, appID: "900", key: func() []byte { return pkcs1PEM(testKey(t)) }, app: func(a *core.AppInfo) { a.OwnerType, a.OwnerLogin, a.OwnerSlug = "Organization", enterprise, "" }},
 		"other app id":        {state: state, appID: "901", key: func() []byte { return pkcs1PEM(testKey(t)) }},
 		"key not the app's":   {state: state, appID: "900", key: func() []byte { return pkcs1PEM(other) }},
 		"not a key":           {state: state, appID: "900", key: func() []byte { return []byte("junk") }},
@@ -535,5 +535,70 @@ func TestAgentUploadTooLarge(t *testing.T) {
 	f.wantKey("42-installer", core.KeyEmpty)
 	if f.broker.claims != 0 {
 		t.Fatal("state claimed for an oversized upload")
+	}
+}
+
+func TestAgentKeyNotTheAppsIsReportedAsMismatch(t *testing.T) {
+	other, _ := rsa.GenerateKey(rand.Reader, 2048)
+	f := newFx(t, installerClaim())
+	f.trustInstaller(nil)
+	if rec := f.upload(state, "900", pkcs1PEM(other)); rec.Code < 400 {
+		t.Fatalf("upload accepted: %d", rec.Code)
+	}
+	if r := f.broker.lastResult(t); r.Outcome != "KEY_APP_MISMATCH" {
+		t.Fatalf("result %+v", r)
+	}
+}
+
+func TestAgentEnterpriseSlugMatchPasses(t *testing.T) {
+	f := newFx(t, installerClaim())
+	f.trustInstaller(func(a *core.AppInfo) { a.OwnerLogin = "" })
+	if rec := f.upload(state, "900", pkcs1PEM(testKey(t))); rec.Code != 200 {
+		t.Fatalf("upload: %d", rec.Code)
+	}
+}
+
+// cancelSCM cancels the request context as the conversion starts, like a closed browser tab.
+type cancelSCM struct {
+	core.SCM
+	cancel context.CancelFunc
+}
+
+func (c *cancelSCM) ConvertManifest(ctx context.Context, code string) (core.Conversion, error) {
+	c.cancel()
+	return c.SCM.ConvertManifest(context.WithoutCancel(ctx), code)
+}
+
+// ctxCustody fails like a real adapter does when its context is cancelled.
+type ctxCustody struct{ *fake.Custody }
+
+func (c ctxCustody) Describe(ctx context.Context, ref string) (core.KeyState, error) {
+	if err := ctx.Err(); err != nil {
+		return core.KeyMissing, err
+	}
+	return c.Custody.Describe(ctx, ref)
+}
+
+func (c ctxCustody) Import(ctx context.Context, ref string, der []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.Custody.Import(ctx, ref, der)
+}
+
+func TestAgentFinishesAfterBrowserDisconnect(t *testing.T) {
+	cs := &cancelSCM{}
+	f := newFx(t, manifestClaim(nil), func(f *fx, d *agent.Deps) {
+		cs.SCM = f.scm
+		d.SCM, d.Custody = cs, ctxCustody{f.kc}
+	})
+	f.convert("c1", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cs.cancel = cancel
+	req := httptest.NewRequest("GET", "/callback?code=c1&state="+state, nil).WithContext(ctx)
+	f.h.ServeHTTP(httptest.NewRecorder(), req)
+	f.wantKey(keyRef, core.KeyEnabled)
+	if r := f.broker.lastResult(t); r.Outcome != "imported" {
+		t.Fatalf("result %+v", r)
 	}
 }

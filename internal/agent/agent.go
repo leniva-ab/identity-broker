@@ -29,6 +29,10 @@ const (
 	outcomeImported         = "imported"
 	outcomeManifestMismatch = "MANIFEST_MISMATCH"
 	outcomeImportFailed     = "IMPORT_FAILED"
+	outcomeKeyAppMismatch   = "KEY_APP_MISMATCH"
+
+	// afterClaimTimeout bounds the work that runs once the state is consumed.
+	afterClaimTimeout = 2 * time.Minute
 
 	installerRole = "installer"
 	maxFieldBytes = 32
@@ -94,7 +98,7 @@ func New(d Deps) http.Handler {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	hc := http.DefaultClient
+	hc := &http.Client{Timeout: 30 * time.Second}
 	if d.HTTP != nil {
 		hc = d.HTTP
 	}
@@ -199,13 +203,16 @@ func (h *handler) callback(w http.ResponseWriter, r *http.Request) {
 		writePage(w, http.StatusBadRequest, pageData{Heading: "Bad request", Message: "The callback needs a code and a state."})
 		return
 	}
-	ctx := r.Context()
-	c, err := h.claim(ctx, state)
+	c, err := h.claim(r.Context(), state)
 	if err != nil {
-		h.log.WarnContext(ctx, "claim failed", "error", err.Error())
+		h.log.WarnContext(r.Context(), "claim failed", "error", err.Error())
 		writePage(w, http.StatusBadGateway, pageData{Heading: "Claim refused", Message: "The broker did not hand out this onboarding. Nothing was imported."})
 		return
 	}
+	// The state is consumed and GitHub holds the App: a closed tab must not stop the import.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), afterClaimTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	switch err := h.check(c); {
 	case err != nil:
 		h.finish(w, r, state, result{Outcome: outcomeImportFailed}, err)
@@ -339,13 +346,15 @@ func (h *handler) importUpload(w http.ResponseWriter, r *http.Request) {
 		writePage(w, status, pageData{Heading: "Upload refused", Message: "Upload refused: " + err.Error() + ". Nothing was imported."})
 		return
 	}
-	ctx := r.Context()
-	c, err := h.claim(ctx, state)
+	c, err := h.claim(r.Context(), state)
 	if err != nil {
-		h.log.WarnContext(ctx, "claim failed", "error", err.Error())
+		h.log.WarnContext(r.Context(), "claim failed", "error", err.Error())
 		writePage(w, http.StatusBadGateway, pageData{Heading: "Claim refused", Message: "The broker did not hand out this onboarding. Nothing was imported."})
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), afterClaimTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	if cause := h.check(c); cause != nil {
 		h.finish(w, r, state, result{Outcome: outcomeImportFailed}, cause)
 		return
@@ -390,10 +399,14 @@ func (h *handler) verifyAndImport(ctx context.Context, c claim, appID int64, key
 		return res, "The key could not sign."
 	}
 	info, err := h.d.SCM.AppForJWT(ctx, jwt)
-	if err != nil {
+	if errors.Is(err, core.ErrUnauthorized) {
+		res.Outcome = outcomeKeyAppMismatch
 		return res, "GitHub did not accept this key for that App ID."
 	}
-	if info.ID != appID || info.OwnerType != "Enterprise" || info.OwnerLogin != c.Enterprise {
+	if err != nil {
+		return res, "GitHub could not check this key."
+	}
+	if info.ID != appID || info.OwnerType != "Enterprise" || info.OwnerSlug == "" || info.OwnerSlug != c.Enterprise {
 		res.Outcome = outcomeManifestMismatch
 		return res, "That App is not owned by the registered enterprise."
 	}

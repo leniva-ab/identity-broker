@@ -746,8 +746,12 @@ func (s *Server) currentApp(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		a = core.AppInfo{ID: id}
 	}
+	owner := map[string]any{"id": a.OwnerID, "login": a.OwnerLogin, "type": a.OwnerType}
+	if a.OwnerType == "Enterprise" {
+		owner = map[string]any{"id": a.OwnerID, "slug": a.OwnerSlug, "name": a.OwnerSlug}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "owner": map[string]any{"id": a.OwnerID, "login": a.OwnerLogin, "type": a.OwnerType},
+		"id": a.ID, "slug": a.Slug, "client_id": a.ClientID, "owner": owner,
 		"permissions": a.Permissions, "events": a.Events,
 	})
 }
