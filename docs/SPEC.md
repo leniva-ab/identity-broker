@@ -229,7 +229,7 @@ The anchor is deployment config, not policy: owner ID, policy repository ID, onb
 2. The broker, in onboarding mode, checks the anchor, checks the (owner, role) key exists and is empty (GCP: no enabled version; AWS: `PendingImport`), saves a single-use `state` (10 minutes) and returns a one-time URL. A registered role returns `409 ALREADY_ONBOARDED` unless `rotate: true`. A role name outside §6 and a `jti` over 256 bytes are refused before the replay store is touched.
 3. The admin opens the URL. The page posts the bundle's manifest to `https://github.com/organizations/<login>/settings/apps/new`, or `https://github.com/settings/apps/new` for a personal account. The manifest's `redirect_url` is the owner's agent URL from `owner.yaml` (§5.3).
 4. GitHub redirects the admin's browser to the onboarding agent: `<agent>/callback?code&state`. The agent runs in the owner's cloud (§10); the broker never sees the code or the key.
-5. The agent calls `POST /v1/apps/onboarding/claim` with its cloud identity token and `state` (§11.2). The broker checks that the identity is the one registered for the state's owner, consumes `state` atomically and answers with the expected permissions and events, role, `rotate` flag and target slot.
+5. The agent calls `POST /v1/apps/onboarding/claim` with its cloud identity token and `state` (§11.2). The broker checks that the identity is the one registered for the state's owner, consumes `state` atomically and answers with the expected permissions and events, role, `rotate` flag, target slot and, for role `installer` only, the enterprise slug (`enterprise`).
 6. The agent calls `POST /app-manifests/{code}/conversions` and checks the response's `owner.id`, permissions and events against the claim answer. On mismatch it discards everything and reports `MANIFEST_MISMATCH`. This stops a leaked URL being used to import a key for someone else's App.
 7. The agent wraps the PEM with the KMS import key, imports it into the (owner, role) slot, overwrites every buffer it controls, and drops the client secret. For webhook roles it adds a version to the slot's webhook secret (§7A); for other roles the manifest disables webhooks and the secret is dropped.
 8. The agent calls `POST /v1/apps/onboarding/result` with `state`, App ID, client ID, slug and `outcome` (`imported`, `MANIFEST_MISMATCH` or `IMPORT_FAILED`).
@@ -387,7 +387,7 @@ Exchange mode: `POST /v1/tokens`, `POST /v1/webhooks/github`, `GET /healthz`. On
 
 | Call | Body | Response |
 |---|---|---|
-| `POST /v1/apps/onboarding/claim` | `{"state": "..."}` | `{"owner_id", "owner_login", "role", "rotate", "key_ref", "secret_name", "permissions", "events"}` |
+| `POST /v1/apps/onboarding/claim` | `{"state": "..."}` | `{"owner_id", "owner_login", "role", "rotate", "key_ref", "secret_name", "permissions", "events", "enterprise"}` (`enterprise` is set only for role `installer`, empty otherwise) |
 | `POST /v1/apps/onboarding/result` | `{"state", "app_id", "client_id", "slug", "outcome"}` | `{"status"}` |
 
 `outcome` is `imported`, `MANIFEST_MISMATCH` or `IMPORT_FAILED`. An identity not registered for the state's owner gets `AGENT_IDENTITY_INVALID` and the state is not consumed. Combined mode (`mode: combined`, only with `cloud: local`) serves both route sets from one process and one set of adapters, for a broker on a laptop (§17.4). `/healthz` returns version and bundle hashes. Nothing else.
