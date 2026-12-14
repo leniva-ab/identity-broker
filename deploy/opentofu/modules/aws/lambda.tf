@@ -111,7 +111,8 @@ locals {
     "GET /healthz"                    = "exchange"
     "POST /v1/apps/onboarding"        = "onboarding"
     "GET /v1/apps/onboarding/{state}" = "onboarding"
-    "GET /v1/apps/callback"           = "onboarding"
+    "POST /v1/apps/onboarding/claim"  = "onboarding"
+    "POST /v1/apps/onboarding/result" = "onboarding"
   } : {}
 }
 

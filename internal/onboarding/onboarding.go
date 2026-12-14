@@ -5,14 +5,10 @@ package onboarding
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"log/slog"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -29,7 +25,7 @@ const (
 	stateTTL   = 10 * time.Minute
 	defaultWeb = "https://github.com"
 	nextSuffix = "-next"
-	// slotKind namespaces the reservations that serialise callbacks into one custody slot.
+	// slotKind namespaces the reservations that serialise results into one custody slot.
 	slotKind = "onboarding-slot"
 	// installerRole is the enterprise-owned App whose key the owner uploads instead of a manifest flow.
 	installerRole = "installer"
@@ -39,6 +35,13 @@ const (
 	maxJTILen = 256
 )
 
+// Custody is what the broker may do with a key slot: look at it and sign with its key. It has no
+// import, so the broker cannot put a key into custody (SPEC §7).
+type Custody interface {
+	core.KeySigner
+	Describe(ctx context.Context, keyRef string) (core.KeyState, error)
+}
+
 // Deps are the collaborators of a Service. Now and NewID default to the wall clock and random IDs.
 type Deps struct {
 	Verifier core.IdentityVerifier
@@ -46,7 +49,7 @@ type Deps struct {
 	Agent   agentid.Verifier
 	Bundles map[int64]*policy.Bundle
 	Config  *config.Config
-	Custody core.KeyCustody
+	Custody Custody
 	Store   core.StateStore
 	Audit   core.AuditLog
 	SCM     core.SCM
@@ -380,138 +383,6 @@ func appName(login string, st core.OnboardingState) string {
 	return name
 }
 
-// Callback finishes the flow: it trades the manifest code for the App, checks it is the App
-// that was asked for and imports its private key. The state is consumed first, so a code
-// cannot be replayed against the same state.
-func (s *Service) Callback(ctx context.Context, code, state string) *core.BrokerError {
-	if strings.Contains(state, "/") {
-		return s.failCallback(ctx, core.Deny(400, core.ReasonBadRequest), core.OnboardingState{}, 0)
-	}
-	now := s.d.Now()
-	st, ok, err := s.d.Store.ConsumeOnboardingState(ctx, state, now)
-	if err != nil {
-		return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), core.OnboardingState{}, 0)
-	}
-	if !ok {
-		return s.failCallback(ctx, core.Deny(400, core.ReasonBadRequest), core.OnboardingState{}, 0)
-	}
-
-	conv, err := s.d.SCM.ConvertManifest(ctx, code)
-	// The code is single-use and GitHub returns the secrets once; wipe every copy we own.
-	// Go strings and big.Int values made while parsing the key cannot be wiped.
-	defer func() {
-		clear(conv.PEM)
-		clear(conv.WebhookSecret)
-		clear(conv.ClientSecret)
-	}()
-	if err != nil {
-		return s.failCallback(ctx, unavailable(err, core.ReasonSCMUnavailable), st, 0)
-	}
-
-	bundle := s.d.Bundles[st.OwnerID]
-	var manifest policy.Manifest
-	var haveManifest bool
-	if bundle != nil {
-		manifest, haveManifest = bundle.Manifests[st.Role]
-	}
-	if !haveManifest || conv.OwnerID != st.OwnerID ||
-		!maps.Equal(conv.Permissions, manifest.DefaultPermissions) || !sameSet(conv.Events, manifest.DefaultEvents) {
-		return s.failCallback(ctx, core.Deny(400, core.ReasonOnboardingMismatch), st, conv.AppID)
-	}
-
-	// Two starts can both pass the Start checks. The reservation lets one callback at a time
-	// into the slot, and the recheck under it sees what the previous one left, so the loser
-	// writes no secret and records nothing over the winner.
-	won, err := s.d.Store.Reserve(ctx, slotKind, st.KeyRef, now.Add(stateTTL))
-	if err != nil {
-		return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
-	}
-	if !won {
-		return s.failCallback(ctx, core.Deny(409, core.ReasonAlreadyOnboarded), st, conv.AppID)
-	}
-	defer func() { _ = s.d.Store.Release(context.WithoutCancel(ctx), slotKind, st.KeyRef) }()
-	if be := s.recheckSlot(ctx, st); be != nil {
-		return s.failCallback(ctx, be, st, conv.AppID)
-	}
-
-	der, err := pemToPKCS8(conv.PEM)
-	defer clear(der)
-	if err != nil {
-		return s.importFailed(ctx, st, conv, core.Deny(503, core.ReasonKMSUnavailable).WithErr(err))
-	}
-
-	// The secret goes first: a failure here leaves the slot empty and onboarding retryable.
-	if policy.WebhookRole(st.Role) {
-		secret := append([]byte(nil), conv.WebhookSecret...)
-		defer clear(secret)
-		if err := s.d.Secrets.Put(ctx, config.SecretNameForKey(st.KeyRef), secret); err != nil {
-			return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
-		}
-	}
-	if err := s.d.Custody.Import(ctx, st.KeyRef, der); err != nil {
-		return s.importFailed(ctx, st, conv, core.Deny(503, core.ReasonKMSUnavailable).WithErr(err))
-	}
-
-	// A rotation's App stays pending until Promote, so the old App keeps serving meanwhile.
-	reg := core.Registration{
-		OwnerID: st.OwnerID, Role: st.Role, AppID: conv.AppID, ClientID: conv.ClientID,
-		Slug: conv.Slug, KeyRef: st.KeyRef, Status: "registered",
-	}
-	if st.Rotate {
-		reg.Role, reg.Status = core.PendingRole(st.Role), "pending"
-	}
-	if err := s.d.Store.PutRegistration(ctx, reg); err != nil {
-		return s.failCallback(ctx, unavailable(err, core.ReasonStoreUnavailable), st, conv.AppID)
-	}
-
-	rec := s.callbackRecord(st, conv.AppID, "allow", "", "callback")
-	if err := s.d.Audit.Write(ctx, rec); err != nil {
-		ae := core.Deny(503, core.ReasonAuditUnavailable).WithErr(err)
-		ae.AuditID = rec.ID
-		return ae
-	}
-	return nil
-}
-
-// recheckSlot repeats the Start checks at callback time, before any secret write or import.
-func (s *Service) recheckSlot(ctx context.Context, st core.OnboardingState) *core.BrokerError {
-	ks, err := s.d.Custody.Describe(ctx, st.KeyRef)
-	if err != nil {
-		return unavailable(err, core.ReasonKMSUnavailable)
-	}
-	if ks != core.KeyEmpty {
-		return core.Deny(409, core.ReasonAlreadyOnboarded)
-	}
-	if st.Rotate {
-		return nil
-	}
-	reg, found, err := s.d.Store.GetRegistration(ctx, st.OwnerID, st.Role)
-	if err != nil {
-		return unavailable(err, core.ReasonStoreUnavailable)
-	}
-	if found && reg.Status == "registered" {
-		return core.Deny(409, core.ReasonAlreadyOnboarded)
-	}
-	return nil
-}
-
-// importFailed records the failure and tells the caller. It never replaces a registered App:
-// that App is still serving tokens.
-func (s *Service) importFailed(ctx context.Context, st core.OnboardingState, conv core.Conversion, be *core.BrokerError) *core.BrokerError {
-	cur, found, err := s.d.Store.GetRegistration(ctx, st.OwnerID, st.Role)
-	if err != nil {
-		be = unavailable(err, core.ReasonStoreUnavailable)
-	} else if !found || cur.Status != "registered" {
-		if err := s.d.Store.PutRegistration(ctx, core.Registration{
-			OwnerID: st.OwnerID, Role: st.Role, AppID: conv.AppID, ClientID: conv.ClientID,
-			Slug: conv.Slug, KeyRef: st.KeyRef, Status: "IMPORT_FAILED",
-		}); err != nil {
-			be = unavailable(err, core.ReasonStoreUnavailable)
-		}
-	}
-	return s.failCallback(ctx, be, st, conv.AppID)
-}
-
 func (s *Service) callbackRecord(st core.OnboardingState, appID int64, decision string, reason core.Reason, event string) core.AuditRecord {
 	rec := core.AuditRecord{
 		ID: s.d.NewID(), Time: s.d.Now(), Kind: "onboarding", Decision: decision, Reason: string(reason),
@@ -522,22 +393,6 @@ func (s *Service) callbackRecord(st core.OnboardingState, appID int64, decision 
 		rec.BundleSHA = "sha256:" + b.SHA256
 	}
 	return rec
-}
-
-// failCallback audits a failed callback and attaches the audit ID. Failures with a known
-// state are onboarding records; the rest are plain denials.
-func (s *Service) failCallback(ctx context.Context, be *core.BrokerError, st core.OnboardingState, appID int64) *core.BrokerError {
-	if st.State == "" && st.OwnerID == 0 {
-		be.AuditID = s.auditDeny(ctx, be, "", 0, nil)
-		return be
-	}
-	rec := s.callbackRecord(st, appID, "deny", be.Reason, "callback_failed")
-	be.AuditID = rec.ID
-	if err := s.d.Audit.Write(ctx, rec); err != nil {
-		oplog.Failure(s.d.Logger, "callback audit write failed", rec.ID, err)
-	}
-	oplog.Deny(s.d.Logger, rec.ID, be, st.Role, st.OwnerID)
-	return be
 }
 
 func (s *Service) auditDeny(ctx context.Context, be *core.BrokerError, role string, owner int64, cl map[string]any) string {
@@ -567,42 +422,6 @@ func sameSet(a, b []string) bool {
 	slices.Sort(x)
 	slices.Sort(y)
 	return slices.Equal(slices.Compact(x), slices.Compact(y))
-}
-
-var errKey = errors.New("private key is not RSA 2048")
-
-// pemToPKCS8 accepts a PKCS#1 or PKCS#8 RSA 2048 key and returns PKCS#8 DER the caller must wipe.
-func pemToPKCS8(in []byte) ([]byte, error) {
-	block, _ := pem.Decode(in)
-	if block == nil {
-		return nil, errors.New("no PEM block")
-	}
-	defer clear(block.Bytes)
-	var key *rsa.PrivateKey
-	switch block.Type {
-	case "RSA PRIVATE KEY":
-		k, err := x509.ParsePKCS1PrivateKey(block.Bytes)
-		if err != nil {
-			return nil, errors.New("invalid PKCS#1 key")
-		}
-		key = k
-	case "PRIVATE KEY":
-		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err != nil {
-			return nil, errors.New("invalid PKCS#8 key")
-		}
-		k, ok := parsed.(*rsa.PrivateKey)
-		if !ok {
-			return nil, errKey
-		}
-		key = k
-	default:
-		return nil, errors.New("unsupported PEM type")
-	}
-	if key.N.BitLen() != 2048 {
-		return nil, errKey
-	}
-	return x509.MarshalPKCS8PrivateKey(key)
 }
 
 func claimSubset(c core.Claims) map[string]any {

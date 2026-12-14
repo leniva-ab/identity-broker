@@ -7,11 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
-	"errors"
-	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -71,55 +67,6 @@ func newKey(t *testing.T, i int) *rsa.PrivateKey {
 	return keys[i]
 }
 
-func pkcs1PEM(k *rsa.PrivateKey) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)})
-}
-
-func pkcs8PEM(t *testing.T, k *rsa.PrivateKey) []byte {
-	der, err := x509.MarshalPKCS8PrivateKey(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
-}
-
-func randHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-type failImport struct {
-	core.KeyCustody
-	err error
-}
-
-func (f failImport) Import(context.Context, string, []byte) error { return f.err }
-
-// recordSCM counts conversions and keeps the buffers it handed out so tests can check they are wiped.
-type recordSCM struct {
-	core.SCM
-	mu    sync.Mutex
-	calls int
-	last  core.Conversion
-	err   error
-}
-
-func (r *recordSCM) ConvertManifest(ctx context.Context, code string) (core.Conversion, error) {
-	r.mu.Lock()
-	r.calls++
-	err := r.err
-	r.mu.Unlock()
-	if err != nil {
-		return core.Conversion{}, err
-	}
-	c, err := r.SCM.ConvertManifest(ctx, code)
-	r.mu.Lock()
-	r.last = c
-	r.mu.Unlock()
-	return c, err
-}
-
 type fx struct {
 	t      *testing.T
 	now    time.Time
@@ -131,13 +78,9 @@ type fx struct {
 	sec    *secrets.Secrets
 	bundle *policy.Bundle
 	cfg    *config.Config
-	scm    *recordSCM
+	scm    core.SCM
 	svc    *onboarding.Service
 	seq    atomic.Int64
-	custo  core.KeyCustody
-	d      core.SecretStore
-	// stOverride replaces the store the service sees.
-	stOverride core.StateStore
 }
 
 func newFx(t *testing.T) *fx {
@@ -146,7 +89,6 @@ func newFx(t *testing.T) *fx {
 	f.iss = oidc.NewIssuer(t)
 	f.gh = fakegh.New(t)
 	f.kc = fake.New()
-	f.custo = f.kc
 	f.st = store.NewStoreWithClock(func() time.Time { return f.now })
 	f.au = memory.NewAudit()
 	f.sec = secrets.NewSecrets()
@@ -164,23 +106,9 @@ func newFx(t *testing.T) *fx {
 		}},
 		DisabledRoles: []string{"reporter"},
 	}
-	f.scm = &recordSCM{SCM: scmgh.New(f.gh.URL, http.DefaultClient)}
+	f.scm = scmgh.New(f.gh.URL, http.DefaultClient)
 	f.build()
 	return f
-}
-
-func (f *fx) stateStore() core.StateStore {
-	if f.stOverride != nil {
-		return f.stOverride
-	}
-	return f.st
-}
-
-func (f *fx) secrets() core.SecretStore {
-	if f.d != nil {
-		return f.d
-	}
-	return f.sec
 }
 
 func (f *fx) build() {
@@ -190,7 +118,7 @@ func (f *fx) build() {
 	})
 	f.svc = onboarding.New(onboarding.Deps{
 		Verifier: v, Agent: agentid.NewFake(v), Bundles: map[int64]*policy.Bundle{ownerID: f.bundle}, Config: f.cfg,
-		Custody: f.custo, Store: f.stateStore(), Audit: f.au, SCM: f.scm, Secrets: f.secrets(),
+		Custody: f.kc, Store: f.st, Audit: f.au, SCM: f.scm, Secrets: f.sec,
 		Now: func() time.Time { return f.now },
 		NewID: func() string {
 			return "audit-" + strconv.FormatInt(f.seq.Add(1), 10)
@@ -242,30 +170,6 @@ func (f *fx) mustStart(role string, rotate bool) string {
 	return stateOf(f.t, u)
 }
 
-func (f *fx) conversion(role string, appID int64, k *rsa.PrivateKey, pemBytes []byte) core.Conversion {
-	m := f.bundle.Manifests[role]
-	perms := core.Permissions{}
-	for k, v := range m.DefaultPermissions {
-		perms[k] = v
-	}
-	c := core.Conversion{
-		AppID: appID, OwnerID: ownerID, OwnerLogin: "leniva-ab", Slug: "leniva-ab-" + role,
-		ClientID: "Iv1." + randHex(8), PEM: pemBytes, ClientSecret: []byte("cs-" + randHex(16)),
-		Permissions: perms, Events: slices.Clone(m.DefaultEvents),
-	}
-	if policy.WebhookRole(role) {
-		c.WebhookSecret = []byte("wh-" + randHex(16))
-	}
-	return c
-}
-
-// setConv registers a conversion code and returns the code.
-func (f *fx) setConv(c core.Conversion) string {
-	code := "code-" + randHex(8)
-	f.gh.SetConversion(code, c)
-	return code
-}
-
 // ref is the key reference the service resolves for role from the fixture's bundle.
 func (f *fx) ref(role string) string {
 	return config.KeyRefFor(&f.bundle.Owner, f.cfg.DeployKeyRing(), ownerID, role)
@@ -277,17 +181,23 @@ func (f *fx) emptySlot(role string) string {
 	return ref
 }
 
-// onboard runs start+callback for a role with a fresh App and returns the conversion used.
-func (f *fx) onboard(role string, appID int64, ki int) (core.Conversion, string) {
+// register plays the agent for a started state: it claims, puts the App's key into the claimed
+// slot and reports the result, which the broker verifies against the fake GitHub.
+func (f *fx) register(state, role string, appID int64, k *rsa.PrivateKey) *core.BrokerError {
 	f.t.Helper()
-	state := f.mustStart(role, false)
-	k := newKey(f.t, ki)
-	c := f.conversion(role, appID, k, pkcs1PEM(k))
-	code := f.setConv(c)
-	if be := f.svc.Callback(context.Background(), code, state); be != nil {
-		f.t.Fatalf("callback: %v", be)
+	cl, be := f.claim(agentSA, state)
+	if be != nil {
+		return be
 	}
-	return c, state
+	return f.result(agentSA, f.imported(role, state, appID, k, cl.KeyRef))
+}
+
+// onboard starts and registers a fresh App for role.
+func (f *fx) onboard(role string, appID int64, ki int) {
+	f.t.Helper()
+	if be := f.register(f.mustStart(role, false), role, appID, newKey(f.t, ki)); be != nil {
+		f.t.Fatalf("register %s: %v", role, be)
+	}
 }
 
 func TestOnboardingHappyPath(t *testing.T) {
@@ -300,18 +210,15 @@ func TestOnboardingHappyPath(t *testing.T) {
 		t.Fatalf("page: %v %s", be, page)
 	}
 
-	k := newKey(t, 0)
-	c := f.conversion("release", 555, k, pkcs1PEM(k))
-	code := f.setConv(c)
-	if be := f.svc.Callback(context.Background(), code, state); be != nil {
-		t.Fatalf("callback: %v", be)
+	if be := f.register(state, "release", 555, newKey(t, 0)); be != nil {
+		t.Fatalf("register: %v", be)
 	}
 
 	reg, ok, err := f.st.GetRegistration(context.Background(), ownerID, "release")
 	if err != nil || !ok {
 		t.Fatalf("registration: %v %v", ok, err)
 	}
-	if reg.AppID != 555 || reg.Status != "registered" || reg.KeyRef != ref || reg.Slug != "leniva-ab-release" || reg.ClientID != c.ClientID || reg.Role != "release" || reg.OwnerID != ownerID {
+	if reg.AppID != 555 || reg.Status != "registered" || reg.KeyRef != ref || reg.Slug != "leniva-ab-release" || reg.ClientID != "Iv1.abc" || reg.Role != "release" || reg.OwnerID != ownerID {
 		t.Fatalf("registration %+v", reg)
 	}
 	if ks, _ := f.kc.Describe(context.Background(), ref); ks != core.KeyEnabled {
@@ -325,58 +232,19 @@ func TestOnboardingHappyPath(t *testing.T) {
 		t.Fatal("bad jwt")
 	}
 
-	var kinds []string
+	var events []string
 	for _, r := range f.au.Records() {
-		kinds = append(kinds, r.Kind+"/"+r.Decision)
+		if r.Decision != "allow" || r.Kind != "onboarding" {
+			t.Fatalf("audit record %+v", r)
+		}
+		events = append(events, r.Detail["event"].(string))
 	}
-	if !slices.Equal(kinds, []string{"onboarding/allow", "onboarding/allow"}) {
-		t.Fatalf("audit kinds %v", kinds)
+	if !slices.Equal(events[:2], []string{"start", "claim"}) || events[len(events)-1] != "result" {
+		t.Fatalf("audit events %v", events)
 	}
-	last := f.au.Records()[1]
+	last := f.au.Records()[len(events)-1]
 	if last.Detail["app_id"] != int64(555) || last.Detail["key_ref"] != ref || last.OwnerID != ownerID || last.Role != "release" {
-		t.Fatalf("callback audit %+v", last)
-	}
-}
-
-func TestOnboardingAcceptsPKCS8PEM(t *testing.T) {
-	f := newFx(t)
-	f.emptySlot("release")
-	state := f.mustStart("release", false)
-	k := newKey(t, 0)
-	code := f.setConv(f.conversion("release", 556, k, pkcs8PEM(t, k)))
-	if be := f.svc.Callback(context.Background(), code, state); be != nil {
-		t.Fatalf("callback: %v", be)
-	}
-}
-
-func TestOnboardingRejectsBadKeys(t *testing.T) {
-	small, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string][]byte{
-		"not pem":    []byte("not a pem"),
-		"rsa 1024":   pkcs1PEM(small),
-		"wrong type": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1, 2, 3}}),
-	}
-	for name, pemBytes := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := newFx(t)
-			ref := f.emptySlot("release")
-			state := f.mustStart("release", false)
-			code := f.setConv(f.conversion("release", 557, nil, pemBytes))
-			be := f.svc.Callback(context.Background(), code, state)
-			if be == nil || be.Reason != core.ReasonKMSUnavailable || be.Status != 503 {
-				t.Fatalf("err %v", be)
-			}
-			if ks, _ := f.kc.Describe(context.Background(), ref); ks != core.KeyEmpty {
-				t.Fatalf("key state %v", ks)
-			}
-			reg, ok, _ := f.st.GetRegistration(context.Background(), ownerID, "release")
-			if !ok || reg.Status != "IMPORT_FAILED" {
-				t.Fatalf("registration %+v ok=%v", reg, ok)
-			}
-		})
+		t.Fatalf("result audit %+v", last)
 	}
 }
 
@@ -517,9 +385,8 @@ func TestRotation(t *testing.T) {
 		t.Fatalf("state %+v ok=%v", st, ok)
 	}
 	k := newKey(t, 1)
-	code := f.setConv(f.conversion("release", 701, k, pkcs1PEM(k)))
-	if be := f.svc.Callback(ctx, code, state); be != nil {
-		t.Fatalf("callback: %v", be)
+	if be := f.register(state, "release", 701, k); be != nil {
+		t.Fatalf("register: %v", be)
 	}
 	// The live App keeps serving; the new one waits as pending.
 	reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release")
@@ -578,9 +445,8 @@ func TestRotation(t *testing.T) {
 		t.Fatalf("second rotation target %+v", st)
 	}
 	k = newKey(t, 2)
-	code = f.setConv(f.conversion("release", 702, k, pkcs1PEM(k)))
-	if be := f.svc.Callback(ctx, code, state); be != nil {
-		t.Fatalf("second callback: %v", be)
+	if be := f.register(state, "release", 702, k); be != nil {
+		t.Fatalf("second register: %v", be)
 	}
 	reg, _, _ = f.st.GetRegistration(ctx, ownerID, "release")
 	if reg.AppID != 701 {
@@ -621,76 +487,6 @@ func TestRotationAppNameDiffersPerSlot(t *testing.T) {
 	}
 }
 
-// Two callbacks into one slot: the loser must write nothing and must not record a failure
-// over the winner.
-func TestConcurrentCallbacksOneWinner(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	ref := f.emptySlot("deps-approve")
-	s1 := f.mustStart("deps-approve", false)
-	s2 := f.mustStart("deps-approve", false)
-
-	bs := &barrierStore{StateStore: f.st, release: make(chan struct{})}
-	cs := &countSecrets{SecretStore: f.sec}
-	f.stOverride, f.d = bs, cs
-	f.build()
-	bs.armed.Store(true)
-
-	k := newKey(t, 0)
-	c1 := f.setConv(f.conversion("deps-approve", 1100, k, pkcs1PEM(k)))
-	c2 := f.setConv(f.conversion("deps-approve", 1101, k, pkcs1PEM(k)))
-	res := make(chan *core.BrokerError, 2)
-	go func() { res <- f.svc.Callback(ctx, c1, s1) }()
-	go func() { res <- f.svc.Callback(ctx, c2, s2) }()
-	a, b := <-res, <-res
-	if (a == nil) == (b == nil) {
-		t.Fatalf("want exactly one winner: %v / %v", a, b)
-	}
-	loser := a
-	if loser == nil {
-		loser = b
-	}
-	if loser.Status != 409 || loser.Reason != core.ReasonAlreadyOnboarded {
-		t.Fatalf("loser: %+v", loser)
-	}
-	if n := cs.puts.Load(); n != 1 {
-		t.Fatalf("secret writes = %d, want 1", n)
-	}
-	reg, ok, _ := f.st.GetRegistration(ctx, ownerID, "deps-approve")
-	if !ok || reg.Status != "registered" || reg.KeyRef != ref {
-		t.Fatalf("registration %+v ok=%v", reg, ok)
-	}
-}
-
-// barrierStore holds the slot reservation of each callback until two arrived, so both
-// callbacks reach the slot at the same moment.
-type barrierStore struct {
-	core.StateStore
-	armed   atomic.Bool
-	n       atomic.Int32
-	release chan struct{}
-}
-
-func (b *barrierStore) Reserve(ctx context.Context, kind, key string, exp time.Time) (bool, error) {
-	if kind == "onboarding-slot" && b.armed.Load() {
-		if b.n.Add(1) == 2 {
-			close(b.release)
-		}
-		<-b.release
-	}
-	return b.StateStore.Reserve(ctx, kind, key, exp)
-}
-
-type countSecrets struct {
-	core.SecretStore
-	puts atomic.Int32
-}
-
-func (c *countSecrets) Put(ctx context.Context, name string, v []byte) error {
-	c.puts.Add(1)
-	return c.SecretStore.Put(ctx, name, v)
-}
-
 func TestSecondStartCannotClobberFirstRegistration(t *testing.T) {
 	ctx := context.Background()
 	f := newFx(t)
@@ -698,106 +494,23 @@ func TestSecondStartCannotClobberFirstRegistration(t *testing.T) {
 	s1 := f.mustStart("release", false)
 	s2 := f.mustStart("release", false)
 	k := newKey(t, 0)
-	if be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 1000, k, pkcs1PEM(k))), s1); be != nil {
+	if be := f.register(s1, "release", 1000, k); be != nil {
 		t.Fatal(be)
 	}
-	be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 1001, k, pkcs1PEM(k))), s2)
+	// The second agent reports an App whose key is the one already in the slot.
+	if _, be := f.claim(agentSA, s2); be != nil {
+		t.Fatal(be)
+	}
+	m := f.bundle.Manifests["release"]
+	f.gh.TrustAppKey(1001, &k.PublicKey)
+	f.gh.SetApp(1001, core.AppInfo{ID: 1001, OwnerID: ownerID, Slug: "leniva-ab-release", ClientID: "Iv1.abc", Permissions: m.DefaultPermissions, Events: m.DefaultEvents})
+	be := f.result(agentSA, onboarding.ResultRequest{State: s2, AppID: 1001, ClientID: "Iv1.abc", Slug: "leniva-ab-release", Outcome: "imported"})
 	if be == nil || be.Status != 409 || be.Reason != core.ReasonAlreadyOnboarded {
-		t.Fatalf("second callback: %+v", be)
+		t.Fatalf("second result: %+v", be)
 	}
 	reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release")
 	if reg.AppID != 1000 || reg.Status != "registered" || reg.KeyRef != ref {
 		t.Fatalf("first registration damaged: %+v", reg)
-	}
-
-	// Even a failing import must not downgrade a registered App.
-	f.custo = failImport{KeyCustody: f.kc, err: errors.New("kms down")}
-	f.build()
-	f.kc.Create(ref + "-next")
-	s3 := f.mustStart("release", true)
-	be = f.svc.Callback(ctx, f.setConv(f.conversion("release", 1002, k, pkcs1PEM(k))), s3)
-	if be == nil || be.Reason != core.ReasonKMSUnavailable {
-		t.Fatalf("err %+v", be)
-	}
-	if reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release"); reg.AppID != 1000 || reg.Status != "registered" {
-		t.Fatalf("registered App downgraded: %+v", reg)
-	}
-}
-
-type failSecrets struct{ core.SecretStore }
-
-func (failSecrets) Put(context.Context, string, []byte) error { return errors.New("secret store down") }
-
-func TestSecretFailureLeavesSlotEmpty(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	ref := f.emptySlot("deps-approve")
-	f.d = failSecrets{f.sec}
-	f.build()
-	state := f.mustStart("deps-approve", false)
-	k := newKey(t, 0)
-	be := f.svc.Callback(ctx, f.setConv(f.conversion("deps-approve", 1010, k, pkcs1PEM(k))), state)
-	if be == nil || be.Status != 503 || be.Reason != core.ReasonStoreUnavailable {
-		t.Fatalf("err %+v", be)
-	}
-	if ks, _ := f.kc.Describe(ctx, ref); ks != core.KeyEmpty {
-		t.Fatalf("slot %v, want empty", ks)
-	}
-	if _, ok, _ := f.st.GetRegistration(ctx, ownerID, "deps-approve"); ok {
-		t.Fatal("registration written")
-	}
-	f.d = nil
-	f.build()
-	if _, be := f.start("deps-approve", false, nil); be != nil {
-		t.Fatalf("retry: %v", be)
-	}
-}
-
-func TestRotationKeepsLiveWebhookSecret(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	base := f.emptySlot("deps-approve")
-	old, _ := f.onboard("deps-approve", 1020, 0)
-	f.kc.Create(base + "-next")
-	state := f.mustStart("deps-approve", true)
-	k := newKey(t, 1)
-	c := f.conversion("deps-approve", 1021, k, pkcs1PEM(k))
-	want := string(c.WebhookSecret)
-	if be := f.svc.Callback(ctx, f.setConv(c), state); be != nil {
-		t.Fatal(be)
-	}
-	got, err := f.sec.Get(ctx, config.SecretNameForKey(base))
-	if err != nil || string(got) != string(old.WebhookSecret) {
-		t.Fatalf("live secret changed: %v", err)
-	}
-	if config.SecretNameForKey(base) != config.SecretNameForKey(f.ref("deps-approve")) {
-		t.Fatal("base slot name must equal SecretName")
-	}
-	gotNext, err := f.sec.Get(ctx, config.SecretNameForKey(base+"-next"))
-	if err != nil || string(gotNext) != want {
-		t.Fatalf("next secret: %v", err)
-	}
-}
-
-func TestRotationImportFailureKeepsLiveRegistration(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	normal := f.emptySlot("release")
-	f.onboard("release", 710, 0)
-	f.kc.Create(normal + "-next")
-	f.custo = failImport{KeyCustody: f.kc, err: errors.New("kms down")}
-	f.build()
-
-	state := f.mustStart("release", true)
-	k := newKey(t, 1)
-	code := f.setConv(f.conversion("release", 711, k, pkcs1PEM(k)))
-	be := f.svc.Callback(ctx, code, state)
-	if be == nil || be.Reason != core.ReasonKMSUnavailable {
-		t.Fatalf("err %+v", be)
-	}
-	reg, _, _ := f.st.GetRegistration(ctx, ownerID, "release")
-	if reg.AppID != 710 || reg.Status != "registered" {
-		t.Fatalf("live registration was overwritten: %+v", reg)
 	}
 }
 
@@ -808,42 +521,27 @@ func TestStateReuseExpiredMissing(t *testing.T) {
 		f := newFx(t)
 		f.emptySlot("release")
 		state := f.mustStart("release", false)
-		k := newKey(t, 0)
-		code := f.setConv(f.conversion("release", 800, k, pkcs1PEM(k)))
-		if be := f.svc.Callback(ctx, code, state); be != nil {
+		if _, be := f.claim(agentSA, state); be != nil {
 			t.Fatal(be)
 		}
-		calls := f.scm.calls
-		be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 801, k, pkcs1PEM(k))), state)
-		if be == nil || be.Status != 400 || be.Reason != core.ReasonBadRequest || be.AuditID == "" {
-			t.Fatalf("reuse: %+v", be)
-		}
-		if f.scm.calls != calls {
-			t.Fatal("a reused state must not reach the conversion")
-		}
+		_, be := f.claim(agentSA, state)
+		wantDeny(t, be, 400, core.ReasonBadRequest)
 	})
 	t.Run("expired", func(t *testing.T) {
 		f := newFx(t)
 		f.emptySlot("release")
 		state := f.mustStart("release", false)
 		f.now = f.now.Add(10*time.Minute + time.Second)
-		be := f.svc.Callback(ctx, "any", state)
-		if be == nil || be.Status != 400 || be.Reason != core.ReasonBadRequest {
-			t.Fatalf("expired: %+v", be)
-		}
-		if f.scm.calls != 0 {
-			t.Fatal("an expired state must not reach the conversion")
-		}
+		_, be := f.claim(agentSA, state)
+		wantDeny(t, be, 400, core.ReasonBadRequest)
 		if _, be := f.svc.Page(ctx, state); be == nil || be.Status != 400 {
 			t.Fatalf("expired page: %+v", be)
 		}
 	})
 	t.Run("missing", func(t *testing.T) {
 		f := newFx(t)
-		be := f.svc.Callback(ctx, "any", "no-such-state")
-		if be == nil || be.Status != 400 || be.Reason != core.ReasonBadRequest || f.scm.calls != 0 {
-			t.Fatalf("missing: %+v calls=%d", be, f.scm.calls)
-		}
+		_, be := f.claim(agentSA, "no-such-state")
+		wantDeny(t, be, 400, core.ReasonBadRequest)
 		if _, be := f.svc.Page(ctx, "no-such-state"); be == nil || be.Status != 400 {
 			t.Fatalf("missing page: %+v", be)
 		}
@@ -873,123 +571,8 @@ func TestPeekDoesNotConsume(t *testing.T) {
 			t.Fatalf("page %d: %v", i, be)
 		}
 	}
-	k := newKey(t, 0)
-	code := f.setConv(f.conversion("release", 810, k, pkcs1PEM(k)))
-	if be := f.svc.Callback(ctx, code, state); be != nil {
-		t.Fatalf("callback after page loads: %v", be)
-	}
-}
-
-func TestConversionMismatch(t *testing.T) {
-	cases := map[string]func(*core.Conversion){
-		"owner":            func(c *core.Conversion) { c.OwnerID = 777 },
-		"extra permission": func(c *core.Conversion) { c.Permissions["administration"] = "write" },
-		"changed level": func(c *core.Conversion) {
-			for k, v := range c.Permissions {
-				c.Permissions[k] = map[string]string{"read": "write", "write": "read"}[v]
-				break
-			}
-		},
-		"dropped permission": func(c *core.Conversion) {
-			for k := range c.Permissions {
-				delete(c.Permissions, k)
-				break
-			}
-		},
-		"extra event": func(c *core.Conversion) { c.Events = append(c.Events, "push") },
-	}
-	for name, mut := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := newFx(t)
-			ref := f.emptySlot("release")
-			state := f.mustStart("release", false)
-			k := newKey(t, 0)
-			c := f.conversion("release", 900, k, pkcs1PEM(k))
-			mut(&c)
-			be := f.svc.Callback(context.Background(), f.setConv(c), state)
-			if be == nil || be.Status != 400 || be.Reason != core.ReasonOnboardingMismatch || be.AuditID == "" {
-				t.Fatalf("err %+v", be)
-			}
-			if ks, _ := f.kc.Describe(context.Background(), ref); ks != core.KeyEmpty {
-				t.Fatalf("key imported on mismatch: %v", ks)
-			}
-			if _, ok, _ := f.st.GetRegistration(context.Background(), ownerID, "release"); ok {
-				t.Fatal("registration stored on mismatch")
-			}
-			recs := f.au.Records()
-			if r := recs[len(recs)-1]; r.Kind != "onboarding" || r.Decision != "deny" || r.Reason != string(core.ReasonOnboardingMismatch) {
-				t.Fatalf("audit %+v", r)
-			}
-		})
-	}
-}
-
-func TestImportFailedRecorded(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	ref := f.emptySlot("release")
-	f.custo = failImport{KeyCustody: f.kc, err: errors.New("kms exploded")}
-	f.build()
-	state := f.mustStart("release", false)
-	k := newKey(t, 0)
-	be := f.svc.Callback(ctx, f.setConv(f.conversion("release", 910, k, pkcs1PEM(k))), state)
-	if be == nil || be.Status != 503 || be.Reason != core.ReasonKMSUnavailable || be.AuditID == "" {
-		t.Fatalf("err %+v", be)
-	}
-	reg, ok, _ := f.st.GetRegistration(ctx, ownerID, "release")
-	if !ok || reg.Status != "IMPORT_FAILED" || reg.AppID != 910 || reg.KeyRef != ref {
-		t.Fatalf("registration %+v ok=%v", reg, ok)
-	}
-	recs := f.au.Records()
-	if r := recs[len(recs)-1]; r.Kind != "onboarding" || r.Decision != "deny" || r.Reason != string(core.ReasonKMSUnavailable) {
-		t.Fatalf("audit %+v", r)
-	}
-	// IMPORT_FAILED leaves the slot empty, so the operator can run onboarding again.
-	f.custo = f.kc
-	f.build()
-	if _, be := f.start("release", false, nil); be != nil {
-		t.Fatalf("retry after failed import: %v", be)
-	}
-}
-
-func TestWebhookSecretStoredOnlyForWebhookRoles(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	f.emptySlot("release")
-	f.emptySlot("deps-approve")
-
-	rel, _ := f.onboard("release", 920, 0)
-	if _, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("release"))); !errors.Is(err, core.ErrNotFound) {
-		t.Fatalf("non-webhook role stored a secret: %v", err)
-	}
-	if len(rel.WebhookSecret) != 0 {
-		t.Fatal("fixture: non-webhook conversion carries a secret")
-	}
-
-	dep, _ := f.onboard("deps-approve", 921, 1)
-	got, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("deps-approve")))
-	if err != nil || string(got) != string(dep.WebhookSecret) {
-		t.Fatalf("webhook secret not stored: %v", err)
-	}
-	if len(got) == 0 || allZero(got) {
-		t.Fatal("stored webhook secret is empty or wiped")
-	}
-}
-
-func TestWebhookSecretValueRoundTrip(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	f.emptySlot("deps-approve")
-	state := f.mustStart("deps-approve", false)
-	k := newKey(t, 0)
-	c := f.conversion("deps-approve", 930, k, pkcs1PEM(k))
-	want := string(c.WebhookSecret)
-	if be := f.svc.Callback(ctx, f.setConv(c), state); be != nil {
-		t.Fatal(be)
-	}
-	got, err := f.sec.Get(ctx, config.SecretNameForKey(f.ref("deps-approve")))
-	if err != nil || string(got) != want {
-		t.Fatalf("stored secret mismatch: %v", err)
+	if _, be := f.claim(agentSA, state); be != nil {
+		t.Fatalf("claim after page loads: %v", be)
 	}
 }
 
@@ -1144,126 +727,6 @@ func TestGitHubWebOverride(t *testing.T) {
 	}
 	if !strings.Contains(f.svc.PageCSP(), "form-action http://127.0.0.1:9999;") {
 		t.Fatalf("csp %q", f.svc.PageCSP())
-	}
-}
-
-func TestSCMErrorIs503(t *testing.T) {
-	f := newFx(t)
-	f.emptySlot("release")
-	state := f.mustStart("release", false)
-	f.scm.err = errors.New("boom")
-	be := f.svc.Callback(context.Background(), "c", state)
-	if be == nil || be.Status != 503 || be.Reason != core.ReasonSCMUnavailable || be.AuditID == "" {
-		t.Fatalf("err %+v", be)
-	}
-}
-
-func TestSecretBuffersWiped(t *testing.T) {
-	f := newFx(t)
-	f.emptySlot("deps-approve")
-	state := f.mustStart("deps-approve", false)
-	k := newKey(t, 0)
-	c := f.conversion("deps-approve", 940, k, pkcs1PEM(k))
-	if be := f.svc.Callback(context.Background(), f.setConv(c), state); be != nil {
-		t.Fatal(be)
-	}
-	last := f.scm.last
-	for name, b := range map[string][]byte{"pem": last.PEM, "webhook secret": last.WebhookSecret, "client secret": last.ClientSecret} {
-		if len(b) == 0 {
-			t.Fatalf("%s: fixture empty", name)
-		}
-		if !allZero(b) {
-			t.Errorf("%s not zeroed", name)
-		}
-	}
-}
-
-func allZero(b []byte) bool {
-	for _, c := range b {
-		if c != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-// TestNoKeyMaterialInAuditOrErrors is A-13: nothing secret reaches audit, errors or HTML.
-func TestNoKeyMaterialInAuditOrErrors(t *testing.T) {
-	ctx := context.Background()
-	f := newFx(t)
-	f.emptySlot("deps-approve")
-	f.emptySlot("release")
-
-	var errs []error
-	var pages [][]byte
-	var secretsSeen []string
-	note := func(be *core.BrokerError) {
-		if be != nil {
-			errs = append(errs, be, fmt.Errorf("%w", be))
-		}
-	}
-
-	// Success path with a webhook role.
-	state := f.mustStart("deps-approve", false)
-	page, be := f.svc.Page(ctx, state)
-	note(be)
-	pages = append(pages, page)
-	k := newKey(t, 0)
-	c := f.conversion("deps-approve", 950, k, pkcs1PEM(k))
-	secretsSeen = append(secretsSeen, string(c.WebhookSecret), string(c.ClientSecret))
-	code := f.setConv(c)
-	note(f.svc.Callback(ctx, code, state))
-
-	// Mismatch path.
-	st2 := f.mustStart("release", false)
-	c2 := f.conversion("release", 951, k, pkcs1PEM(k))
-	c2.OwnerID = 1
-	secretsSeen = append(secretsSeen, string(c2.ClientSecret))
-	note(f.svc.Callback(ctx, f.setConv(c2), st2))
-
-	// Import failure path.
-	f.custo = failImport{KeyCustody: f.kc, err: errors.New("import refused")}
-	f.build()
-	f.kc.Create(f.ref("reader"))
-	st3 := f.mustStart("reader", false)
-	c3 := f.conversion("reader", 952, k, pkcs1PEM(k))
-	secretsSeen = append(secretsSeen, string(c3.ClientSecret))
-	code3 := f.setConv(c3)
-	note(f.svc.Callback(ctx, code3, st3))
-
-	// Replay of the first state.
-	note(f.svc.Callback(ctx, code, state))
-
-	blob, err := json.Marshal(f.au.Records())
-	if err != nil {
-		t.Fatal(err)
-	}
-	all := string(blob)
-	for _, e := range errs {
-		all += "\n" + e.Error()
-	}
-	for _, p := range pages {
-		all += "\n" + string(p)
-	}
-	all += "\n" + code + "\n"
-	for _, s := range secretsSeen {
-		if s == "" {
-			t.Fatal("fixture secret empty")
-		}
-		if strings.Contains(all, s) {
-			t.Errorf("secret %q leaked", s[:6])
-		}
-	}
-	if strings.Contains(all, "PRIVATE KEY") || strings.Contains(all, "BEGIN ") {
-		t.Error("PEM marker leaked")
-	}
-	for _, r := range f.au.Records() {
-		if strings.Contains(fmt.Sprint(r.Detail), code3) || strings.Contains(fmt.Sprint(r.Detail), code) {
-			t.Error("manifest code in audit")
-		}
-	}
-	if len(f.au.Records()) == 0 {
-		t.Fatal("no audit records")
 	}
 }
 

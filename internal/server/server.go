@@ -36,7 +36,6 @@ type Onboarder interface {
 	Page(ctx context.Context, state string) ([]byte, *core.BrokerError)
 	// PageCSP is the Content-Security-Policy the server sets on the page Page returns.
 	PageCSP() string
-	Callback(ctx context.Context, code, state string) *core.BrokerError
 	// Claim and Result take the onboarding agent's cloud identity token.
 	Claim(ctx context.Context, agentToken, state string) (onboarding.ClaimResponse, *core.BrokerError)
 	Result(ctx context.Context, agentToken string, r onboarding.ResultRequest) (onboarding.ResultResponse, *core.BrokerError)
@@ -78,7 +77,6 @@ func New(mode string, h Handlers) http.Handler {
 	if mode == "onboarding" || mode == "combined" {
 		mux.HandleFunc("POST /v1/apps/onboarding", s.onboardStart)
 		mux.HandleFunc("GET /v1/apps/onboarding/{state}", s.onboardPage)
-		mux.HandleFunc("GET /v1/apps/callback", s.onboardCallback)
 		mux.HandleFunc("POST /v1/apps/onboarding/claim", s.onboardClaim)
 		mux.HandleFunc("POST /v1/apps/onboarding/result", s.onboardResult)
 	}
@@ -232,9 +230,6 @@ func (s *srv) webhooks(w http.ResponseWriter, r *http.Request) {
 	s.h.Webhooks.ServeHTTP(w, r)
 }
 
-// lockedDownCSP is the policy of an HTML response that needs no sub-resource, form target or script.
-const lockedDownCSP = "default-src 'none'"
-
 func writeHTML(w http.ResponseWriter, page []byte, csp string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -296,24 +291,6 @@ func (s *srv) onboardPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeHTML(w, page, s.h.Onboarding.PageCSP())
-}
-
-func (s *srv) onboardCallback(w http.ResponseWriter, r *http.Request) {
-	if s.h.Onboarding == nil {
-		unavailable(w)
-		return
-	}
-	q := r.URL.Query()
-	code, state := q.Get("code"), q.Get("state")
-	if code == "" || state == "" {
-		s.reject(w, r, http.StatusBadRequest, core.ReasonBadRequest, "query")
-		return
-	}
-	if be := s.h.Onboarding.Callback(r.Context(), code, state); be != nil {
-		fail(w, be)
-		return
-	}
-	writeHTML(w, []byte("<!doctype html><title>ibroker</title><p>App registered.</p>"), lockedDownCSP)
 }
 
 func (s *srv) onboardClaim(w http.ResponseWriter, r *http.Request) {

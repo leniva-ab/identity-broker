@@ -12,7 +12,6 @@ const (
 	ReasonBadRequest              Reason = "BAD_REQUEST"
 	ReasonUnknownRole             Reason = "UNKNOWN_ROLE"
 	ReasonRoleDisabled            Reason = "ROLE_DISABLED"
-	ReasonOnboardingMismatch      Reason = "ONBOARDING_MISMATCH"
 	ReasonWebhookSignatureInvalid Reason = "WEBHOOK_SIGNATURE_INVALID"
 	ReasonOIDCInvalid             Reason = "OIDC_INVALID"
 	ReasonOIDCExpired             Reason = "OIDC_EXPIRED"
@@ -33,7 +32,7 @@ const (
 // AllReasons lists every declared reason.
 func AllReasons() []Reason {
 	return []Reason{
-		ReasonBadRequest, ReasonUnknownRole, ReasonRoleDisabled, ReasonOnboardingMismatch,
+		ReasonBadRequest, ReasonUnknownRole, ReasonRoleDisabled,
 		ReasonWebhookSignatureInvalid, ReasonOIDCInvalid, ReasonOIDCExpired, ReasonOIDCReplay,
 		ReasonOwnerNotTrusted, ReasonNoMatchingRule, ReasonScopeExceedsPolicy,
 		ReasonAlreadyOnboarded, ReasonKMSUnavailable, ReasonSCMUnavailable,

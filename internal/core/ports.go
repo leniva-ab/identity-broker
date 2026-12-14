@@ -9,8 +9,13 @@ type IdentityVerifier interface {
 	Verify(ctx context.Context, raw string) (Claims, error)
 }
 
-type KeyCustody interface {
+// KeySigner signs with a custody key without ever holding it.
+type KeySigner interface {
 	SignPKCS1v15SHA256(ctx context.Context, keyRef string, digest [32]byte) ([]byte, error)
+}
+
+type KeyCustody interface {
+	KeySigner
 	Import(ctx context.Context, keyRef string, pkcs8DER []byte) error
 	Describe(ctx context.Context, keyRef string) (KeyState, error)
 }

@@ -64,11 +64,6 @@ func (f *fakeOnboard) Page(_ context.Context, state string) ([]byte, *core.Broke
 
 func (f *fakeOnboard) PageCSP() string { return "default-src 'none'; form-action https://gh.test" }
 
-func (f *fakeOnboard) Callback(_ context.Context, code, state string) *core.BrokerError {
-	f.gotCode, f.gotState = code, state
-	return f.be
-}
-
 func (f *fakeOnboard) Claim(_ context.Context, tok, state string) (onboarding.ClaimResponse, *core.BrokerError) {
 	f.gotTok, f.gotState = tok, state
 	return f.claim, f.be
@@ -107,7 +102,6 @@ func TestRoutesPerMode(t *testing.T) {
 		{"exchange", "POST", "/v1/webhooks/github", 202, ""},
 		{"exchange", "GET", "/healthz", 200, ""},
 		{"exchange", "POST", "/v1/apps/onboarding", 404, ""},
-		{"exchange", "GET", "/v1/apps/callback", 404, ""},
 		{"exchange", "POST", "/v1/apps/onboarding/claim", 404, ""},
 		{"exchange", "POST", "/v1/apps/onboarding/result", 404, ""},
 		{"onboarding", "POST", "/v1/apps/onboarding/claim", 200, ""},
@@ -116,7 +110,7 @@ func TestRoutesPerMode(t *testing.T) {
 		{"exchange", "GET", "/nope", 404, ""},
 		{"onboarding", "POST", "/v1/apps/onboarding", 200, ""},
 		{"onboarding", "GET", "/v1/apps/onboarding/st1", 200, ""},
-		{"onboarding", "GET", "/v1/apps/callback?code=c&state=s", 200, ""},
+		{"onboarding", "GET", "/v1/apps/callback?code=c&state=s", 404, ""}, // GitHub redirects to the agent now
 		{"onboarding", "GET", "/healthz", 200, ""},
 		{"onboarding", "POST", "/healthz", 405, "GET"},
 		{"onboarding", "POST", "/v1/tokens", 404, ""},
@@ -125,7 +119,6 @@ func TestRoutesPerMode(t *testing.T) {
 		{"combined", "POST", "/v1/webhooks/github", 202, ""},
 		{"combined", "POST", "/v1/apps/onboarding", 200, ""},
 		{"combined", "GET", "/v1/apps/onboarding/st1", 200, ""},
-		{"combined", "GET", "/v1/apps/callback?code=c&state=s", 200, ""},
 		{"combined", "GET", "/healthz", 200, ""},
 	}
 	for _, c := range cases {
@@ -161,7 +154,6 @@ func TestNilHandlersAre503(t *testing.T) {
 		{"exchange", "POST", "/v1/webhooks/github"},
 		{"onboarding", "POST", "/v1/apps/onboarding"},
 		{"onboarding", "GET", "/v1/apps/onboarding/s"},
-		{"onboarding", "GET", "/v1/apps/callback?code=a&state=b"},
 		{"onboarding", "POST", "/v1/apps/onboarding/claim"},
 		{"onboarding", "POST", "/v1/apps/onboarding/result"},
 	} {
@@ -245,7 +237,6 @@ func TestEdgeRejectionsAreAudited(t *testing.T) {
 		{"tokens bad body", "POST", "/v1/tokens", `nope`, bearer, 400, "BAD_REQUEST"},
 		{"onboarding no bearer", "POST", "/v1/apps/onboarding", `{"role":"r"}`, nil, 401, "OIDC_INVALID"},
 		{"onboarding bad body", "POST", "/v1/apps/onboarding", `{}`, bearer, 400, "BAD_REQUEST"},
-		{"callback no code", "GET", "/v1/apps/callback", ``, nil, 400, "BAD_REQUEST"},
 	}
 	for i, c := range cases {
 		w := do(h, c.method, c.path, c.body, c.hdr)
@@ -362,27 +353,6 @@ func TestOnboarding(t *testing.T) {
 		if got := w.Header().Get(k); got != want {
 			t.Errorf("page %s = %q, want %q", k, got, want)
 		}
-	}
-	w = do(h, "GET", "/v1/apps/callback?code=c1&state=s1", "", nil)
-	for k, want := range map[string]string{
-		"Content-Security-Policy": "default-src 'none'",
-		"Referrer-Policy":         "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
-	} {
-		if got := w.Header().Get(k); got != want {
-			t.Errorf("callback %s = %q, want %q", k, got, want)
-		}
-	}
-	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Body.String(), "App registered.") || fo.gotCode != "c1" || fo.gotState != "s1" {
-		t.Fatalf("callback %d %q", w.Code, w.Body)
-	}
-	if w := do(h, "GET", "/v1/apps/callback?code=c1", "", nil); w.Code != 400 {
-		t.Errorf("no state: %d", w.Code)
-	}
-	fo.be = core.Deny(409, core.ReasonAlreadyOnboarded)
-	fo.be.AuditID = "a1"
-	w = do(h, "GET", "/v1/apps/callback?code=c&state=s", "", nil)
-	if w.Code != 409 || w.Body.String() != `{"reason":"ALREADY_ONBOARDED","audit_id":"a1"}`+"\n" {
-		t.Fatalf("%d %q", w.Code, w.Body)
 	}
 }
 

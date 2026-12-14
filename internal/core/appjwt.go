@@ -12,7 +12,7 @@ import (
 
 // BuildAppJWT returns a GitHub App JWT signed through custody, so the private
 // key never leaves it. iat is back-dated 60 s to tolerate clock skew.
-func BuildAppJWT(ctx context.Context, kc KeyCustody, keyRef string, appID int64, now time.Time) (string, error) {
+func BuildAppJWT(ctx context.Context, kc KeySigner, keyRef string, appID int64, now time.Time) (string, error) {
 	enc := base64.RawURLEncoding
 	claims, err := json.Marshal(struct {
 		Iat int64  `json:"iat"`

@@ -16,7 +16,7 @@ status: draft
 | `cloud` | yes | none | `gcp`, `aws` or `local`. `local` keeps keys, state and secrets in memory and needs `IBROKER_ALLOW_LOCAL=1`; it is for a laptop broker and tests, never production. |
 | `mode` | yes | none | `exchange` (token exchange and webhooks), `onboarding` (App registration, rotation, promotion) or `combined` (both route sets from one process and one set of adapters; allowed only with `cloud: local`). `IBROKER_MODE` overrides it. |
 | `audience` | yes | none | The `aud` every OIDC token must carry. |
-| `public_url` | in `onboarding` and `combined` | none | The broker's public base URL. It becomes the App manifest's URL, callback and webhook URL. Must be `https`; `http` loopback is allowed on `cloud: local`. |
+| `public_url` | in `onboarding` and `combined` | none | The broker's public base URL. It becomes the App manifest's URL and webhook URL; the redirect URL is the owner's agent URL from owner.yaml. Must be `https`; `http` loopback is allowed on `cloud: local`. |
 | `webhook_url` | no | `public_url` + `/v1/webhooks/github` | Overrides the App manifest webhook URL, for a laptop broker behind a webhook relay. Only allowed with `cloud: local`. Must be `https`. |
 | `oidc_issuer` | no | `https://token.actions.githubusercontent.com` | Expected `iss` of OIDC tokens. |
 | `jwks_url` | no | `<oidc_issuer>/.well-known/jwks` | Where the verifier fetches signing keys. |
