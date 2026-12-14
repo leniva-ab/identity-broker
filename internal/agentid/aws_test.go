@@ -222,6 +222,7 @@ func TestAWSResponseShape(t *testing.T) {
 	for name, body := range map[string]string{
 		"wrong root": `<Other xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult></Other>`,
 		"wrong ns":   `<GetCallerIdentityResponse xmlns="https://evil.example/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+		"two arns":   `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn><Arn>arn:aws:sts::123456789012:assumed-role/b/s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
 		"duplicate":  `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/b/s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
 	} {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
