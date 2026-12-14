@@ -10,5 +10,3 @@ onboarding_agent:
   url: https://agent.example.test
   identity:
     gcp_service_account: agent@p.iam.gserviceaccount.com
-custody:
-  gcp_key_ring: projects/p/locations/europe-north1/keyRings/ibroker
