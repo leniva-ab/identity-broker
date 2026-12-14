@@ -255,7 +255,7 @@ GitHub allows up to 25 keys per App and no expiry, but new keys can only be gene
 - **When:** on suspected compromise, when broker operators change, and yearly.
 - **Emergency first:** suspend the App installation in GitHub (immediate), then rotate.
 - **Same-App key rotation** (admin generates a key in the UI; a local tool wraps it with the KMS import key and deletes the file) is a documented last resort only, because a laptop briefly holds the key.
-- **Installer key (the one exception).** An enterprise-owned App cannot be created through the manifest flow (SP-18), so the enterprise owner creates the `installer` App by hand and generates its key in the web UI. The admin uploads the downloaded file to the onboarding agent's import page (`GET/POST /import`, HTTPS inside the owner's cloud). The agent imports it into `<owner_id>-installer`, the broker verifies it with `GET /app` as in §7 step 9, and the admin deletes the file and every other key of that App in the UI. Rotation of the installer repeats this.
+- **Installer key (the one exception).** An enterprise-owned App cannot be created through the manifest flow (SP-18), so the enterprise owner creates the `installer` App by hand and generates its key in the web UI. The admin runs `onboard.yml` with role `installer`; the broker returns `<agent url>/import?state=<state>` instead of the manifest page. The admin uploads the downloaded file to that import page (`GET/POST /import`, HTTPS inside the owner's cloud). The agent first claims the state with its identity (§7 step 5); the claim response carries the expected enterprise slug. The agent signs a JWT with the uploaded key in memory, and `GET /app` must return an App owned by that enterprise (owner type Enterprise, slug match) before it imports the key into `<owner_id>-installer`. It then posts the result as in §7 and the broker verifies it as in §7 step 9. The admin deletes the file and every other key of that App in the UI. Rotation of the installer repeats this.
 
 ## 7A. Dependency PRs from webhooks
 
@@ -329,7 +329,7 @@ The broker never treats a missing capability as a pass: write roles deny when th
 
 - One deployment per trust domain on one cloud; `cloud` must be set. One binary, `ibroker serve` with `IBROKER_MODE=exchange|onboarding|onboarding-agent`, three modes with separate cloud identities:
   - `exchange` (token exchange and webhooks): signs, and reads webhook secrets at runtime (cached briefly, never persisted).
-  - `onboarding` (start, claim, result, promote): describes keys (slot state checks) and, for the result check, signs. It cannot import or write secrets.
+  - `onboarding` (start, claim, result, promote): signs and describes keys (slot state checks; result verification, promote's installation listing and installer installs sign with the new or pending key) and reads webhook secrets. It cannot import or write secrets.
   - `onboarding-agent`: runs in the owner's cloud, one owner per agent, with no GitHub credentials and no bundle; its config is owner ID, broker URL, slot references and secret-store location. Its identity can import into that owner's slot keys only and add a version to the per-slot webhook secrets. Nothing else.
 - The agent is on-demand. The OpenTofu module variable `onboarding_agent` (default `false`) creates it and its IAM, or removes both; it exists only during an onboarding or rotation. Hosting: Cloud Run, or Lambda with a function URL, or a container (Helm chart, `docker run`). Only the admin's browser must reach it, so an internal load balancer, VPN or `kubectl port-forward` is enough; the module also offers a public HTTPS URL for the simple case.
 - The agent proves its identity to the broker with a cloud token: on GCP a Google-signed ID token with the broker URL as audience (the broker checks issuer and the registered service account email); on AWS a presigned `sts:GetCallerIdentity` request (the broker runs it and checks the registered role ARN); locally the fake issuer (SP-19).
@@ -374,10 +374,10 @@ Every broker error carries `reason` and `audit_id`, never internal detail. Platf
 
 | HTTP | Reason |
 |---|---|
-| 400 | `BAD_REQUEST`, `UNKNOWN_ROLE`, `ROLE_DISABLED`, `ONBOARDING_MISMATCH` |
+| 400 | `BAD_REQUEST`, `UNKNOWN_ROLE`, `ROLE_DISABLED`, `MANIFEST_MISMATCH`, `KEY_APP_MISMATCH` |
 | 401 (webhooks) | `WEBHOOK_SIGNATURE_INVALID` |
 | 401 | `OIDC_INVALID`, `OIDC_EXPIRED`, `OIDC_REPLAY` |
-| 403 | `OWNER_NOT_TRUSTED`, `NO_MATCHING_RULE`, `SCOPE_EXCEEDS_POLICY` |
+| 403 | `OWNER_NOT_TRUSTED`, `NO_MATCHING_RULE`, `SCOPE_EXCEEDS_POLICY`, `AGENT_IDENTITY_INVALID` |
 | 409 | `ALREADY_ONBOARDED` |
 | 503 | `KMS_UNAVAILABLE`, `SCM_UNAVAILABLE`, `STORE_UNAVAILABLE`, `AUDIT_UNAVAILABLE` |
 
@@ -504,7 +504,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-19 | Bundle hash differs from pin, or a rule exceeds its manifest | Broker refuses to start |
 | A-20 | Role in `disabled_roles` | 400 `ROLE_DISABLED` |
 | A-21 | Conversion returns an App of another owner or with other permissions | Agent discards, reports `MANIFEST_MISMATCH`, no import |
-| A-22 | Exchange identity tries to import; broker onboarding identity tries to import; agent identity tries to sign | Denied by KMS (real end-to-end) |
+| A-22 | Any broker identity (exchange, onboarding) tries to import or add a secret version; the agent identity tries to sign | Denied by KMS and the secret store (real end-to-end) |
 | A-23 | Webhook with a bad or missing signature | 401, no action |
 | A-24 | Same `X-GitHub-Delivery` twice | Second ignored |
 | A-25 | Payload claims Dependabot, API says another author; or a major bump; or non-manifest files changed; or head moved since the event | No approval, no auto-merge, audit record |
@@ -523,6 +523,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-38 | The broker's cloud identities hold no import permission | IaC test passes |
 | A-39 | With an installer, a new registration | Installation on exactly the rule targets |
 | A-40 | Without an installer, a new registration | Done page and audit list the install URL and the repositories |
+| A-41 | An installer key upload without a valid claimed state, or for an App not owned by the registered enterprise | Refused, nothing imported |
 
 ### 17.3 Spikes (M0)
 

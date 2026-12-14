@@ -14,8 +14,8 @@ A design and test plan, not a claim that every threat is removed.
 - **App private keys** exist outside KMS only in the memory of the owner's onboarding agent between the conversion response and the import (SPEC §7); the broker never holds one. The one exception is the installer App's key, which a person downloads and uploads to the agent (SPEC §7.1). Buffers the agent controls are overwritten; Go may still hold immutable string copies from JSON decoding. The window is kept short; this is a recorded residual risk.
 - **Installation tokens** are bearer tokens, at most one hour, revoked by the action at job end. Audit stores only a SHA-256 hash.
 - **OIDC tokens** are never stored or logged; only `jti` is stored.
-- **Manifest client secrets** are discarded. **Webhook secrets** are discarded too, except for webhook roles (`deps-approve`, `deploy-gate`, `org-admin`), whose secrets are the one secret stored at rest: Secret Manager or Secrets Manager, readable only by the exchange identity. A leaked webhook secret lets an attacker send fake events, but the broker re-reads every fact through the API, so a fake event can only trigger a re-check.
-- **Cloud credentials:** platform identities only. Exchange can only sign; the broker's onboarding identity can only describe; import belongs to the agent identity alone (SPEC §10).
+- **Manifest client secrets** are discarded. **Webhook secrets** are discarded too, except for webhook roles (`deps-approve`, `deploy-gate`, `org-admin`), whose secrets are the one secret stored at rest: Secret Manager or Secrets Manager, readable by the broker's exchange and onboarding identities and written only by the agent identity. A leaked webhook secret lets an attacker send fake events, but the broker re-reads every fact through the API, so a fake event can only trigger a re-check.
+- **Cloud credentials:** platform identities only. The broker's exchange and onboarding identities sign (onboarding also describes) and read webhook secrets; import and secret-version-add belong to the agent identity alone (SPEC §10).
 - **Policy** arrives only as attested bundles pinned at deploy.
 
 ## Roots of trust
