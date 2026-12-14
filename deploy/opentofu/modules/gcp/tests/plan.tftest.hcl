@@ -272,10 +272,10 @@ run "agent_on_creates_import_only_identity" {
   # on every slot key the agent holds importer and version create, and nothing else
   assert {
     condition = alltrue([for k, p in google_kms_crypto_key_iam_policy.policy :
-      toset([for b in jsondecode(p.policy_data).bindings : b.role if contains(b.members, "serviceAccount:${google_service_account.agent[0].email}")]) == toset(["roles/cloudkms.importer", "projects/ibroker-test/roles/ibroker_agent_version_create"]) &&
+      toset([for b in jsondecode(p.policy_data).bindings : b.role if contains(b.members, "serviceAccount:${google_service_account.agent[0].email}")]) == toset(["projects/ibroker-test/roles/ibroker_agent_version_create"]) &&
       alltrue([for b in jsondecode(p.policy_data).bindings : b.members == ["serviceAccount:${google_service_account.agent[0].email}"] if contains(b.members, "serviceAccount:${google_service_account.agent[0].email}")])
     ])
-    error_message = "the agent holds exactly importer and key version create on every slot key, and no sign or view"
+    error_message = "the agent holds exactly the key version role on every slot key, and no sign or view"
   }
 
   assert {

@@ -24,8 +24,8 @@ output "onboarding_identity" {
 }
 
 output "agent_url" {
-  description = "Function URL of the onboarding agent for owner.yaml onboarding_agent; null while the agent or compute is off."
-  value       = var.onboarding_agent && var.compute_enabled ? aws_lambda_function_url.agent[0].function_url : null
+  description = "Function URL of the onboarding agent for owner.yaml onboarding_agent; null while onboarding_agent is false."
+  value       = var.onboarding_agent ? aws_lambda_function_url.agent[0].function_url : null
 }
 
 output "agent_identity" {

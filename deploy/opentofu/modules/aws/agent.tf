@@ -1,7 +1,7 @@
 # The on-demand onboarding agent (SPEC 10): the only identity that imports key material or writes
 # webhook secrets. Its KMS permission is the AgentImport statement in each key policy (kms.tf).
 locals {
-  agent_compute = var.onboarding_agent && var.compute_enabled ? 1 : 0
+  agent_compute = var.onboarding_agent ? 1 : 0
 }
 
 resource "aws_iam_role" "agent" {
@@ -105,7 +105,7 @@ resource "aws_lambda_function" "agent" {
   lifecycle {
     precondition {
       condition     = var.lambda_zip != null && var.agent_config_yaml != ""
-      error_message = "lambda_zip and agent_config_yaml are required when onboarding_agent and compute_enabled are true."
+      error_message = "lambda_zip and agent_config_yaml are required when onboarding_agent is true."
     }
   }
 }

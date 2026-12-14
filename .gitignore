@@ -10,3 +10,5 @@ coverage.out
 .ibroker-layer/
 .ibroker-layer.zip
 /test/spikes/phase2/policy/
+.ibroker-agent-layer/
+.ibroker-agent-layer.zip

@@ -18,7 +18,6 @@ locals {
         { role = "roles/cloudkms.viewer", members = [local.exchange_member, local.onboarding_member] },
       ],
       var.onboarding_agent ? [
-        { role = "roles/cloudkms.importer", members = [local.agent_member] },
         { role = google_project_iam_custom_role.agent_version_create[0].id, members = [local.agent_member] },
       ] : [],
     )
@@ -47,7 +46,7 @@ resource "google_kms_crypto_key_iam_policy" "policy" {
 }
 
 # CreateImportJob has the key ring as its parent, so a per-key binding cannot authorize it
-# (SPEC 10 fallback). Only the agent holds it, and only while it exists; the import alert in
+# (SPEC 10 fallback), so it is the only importer grant. Only the agent holds it, and only while it exists; the import alert in
 # audit.tf covers the wider scope.
 resource "google_kms_key_ring_iam_member" "agent_importer" {
   count = var.onboarding_agent ? 1 : 0

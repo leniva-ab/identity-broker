@@ -198,7 +198,6 @@ run "key_policies_name_only_the_two_roles" {
     error_message = "the account root must not be able to sign or import"
   }
 
-
   # IAM identity policies must not grant KMS at all
   assert {
     condition = alltrue([for p in concat(
@@ -441,5 +440,30 @@ run "broker_has_no_import" {
       ] : !strcontains(p, "PutSecretValue") && !strcontains(p, "kms:") && !strcontains(p, "secretsmanager:*")
     ])
     error_message = "no exchange or onboarding identity policy writes secrets or touches KMS"
+  }
+}
+
+run "agent_without_broker_compute" {
+  command = apply
+
+  variables {
+    onboarding_agent  = true
+    compute_enabled   = false
+    agent_config_yaml = "agent:\n  owner_id: 152985083\n"
+  }
+
+  override_resource {
+    target = aws_cloudwatch_log_group.agent[0]
+    values = { arn = "arn:aws:logs:eu-north-1:000000000000:log-group:/aws/lambda/ibroker-agent" }
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.agent) == 1 && output.agent_url != null && output.agent_identity != null
+    error_message = "the agent Lambda and URL exist without broker compute"
+  }
+
+  assert {
+    condition     = length(aws_lambda_function.exchange) + length(aws_lambda_function.onboarding) + length(aws_apigatewayv2_api.broker) == 0
+    error_message = "no broker compute alongside the agent"
   }
 }
