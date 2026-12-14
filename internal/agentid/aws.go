@@ -19,29 +19,37 @@ const (
 	maxHeaders       = 32
 )
 
-var regionHost = regexp.MustCompile(`^sts\.[a-z0-9]+(-[a-z0-9]+)+\.amazonaws\.com$`)
+var regionHost = regexp.MustCompile(`^sts(-fips)?\.[a-z]{2}(-[a-z]+)+-[0-9]+\.amazonaws\.com$`)
 
 type hostAllowFunc func(host string) bool
 
 // stsHost allows only the global or a regional STS endpoint, with no port.
 func stsHost(host string) bool { return host == "sts.amazonaws.com" || regionHost.MatchString(host) }
 
+const audienceHeader = "X-Ibroker-Audience"
+
 type aws struct {
-	client *http.Client
-	allow  hostAllowFunc
+	audience string
+	client   *http.Client
+	allow    hostAllowFunc
 }
 
 // NewAWS verifies a presigned sts:GetCallerIdentity request: raw is base64 of JSON
 // {"url", "method", "headers"}. The broker only ever calls STS endpoints.
-func NewAWS(client *http.Client) Verifier { return newAWS(client, stsHost) }
+//
+// The proof must carry a signed X-Ibroker-Audience header equal to audience, so a proof
+// meant for another service cannot be replayed here.
+func NewAWS(audience string, client *http.Client) Verifier {
+	return newAWS(audience, client, stsHost)
+}
 
-func newAWS(client *http.Client, allow hostAllowFunc) Verifier {
+func newAWS(audience string, client *http.Client, allow hostAllowFunc) Verifier {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return aws{client: &c, allow: allow}
+	return aws{audience: audience, client: &c, allow: allow}
 }
 
 type proof struct {
@@ -79,12 +87,18 @@ func (a aws) Verify(ctx context.Context, raw string) (Principal, error) {
 		return Principal{}, invalid("sts response unreadable")
 	}
 	var out struct {
-		Arn string `xml:"GetCallerIdentityResult>Arn"`
+		XMLName xml.Name `xml:"https://sts.amazonaws.com/doc/2011-06-15/ GetCallerIdentityResponse"`
+		Results []struct {
+			Arn string `xml:"Arn"`
+		} `xml:"GetCallerIdentityResult"`
 	}
 	if err := xml.Unmarshal(body, &out); err != nil {
-		return Principal{}, invalid("sts response is not xml")
+		return Principal{}, invalid("sts response is not a GetCallerIdentityResponse")
 	}
-	role, err := roleARN(strings.TrimSpace(out.Arn))
+	if len(out.Results) != 1 {
+		return Principal{}, invalid("sts response must hold one result")
+	}
+	role, err := roleARN(strings.TrimSpace(out.Results[0].Arn))
 	if err != nil {
 		return Principal{}, err
 	}
@@ -98,6 +112,9 @@ func (a aws) request(ctx context.Context, pr proof) (*http.Request, error) {
 	}
 	if u.Query().Get("Action") != "GetCallerIdentity" {
 		return nil, invalid("aws proof is not GetCallerIdentity")
+	}
+	if err := a.checkAudience(u, pr.Headers); err != nil {
+		return nil, err
 	}
 	method := pr.Method
 	if method == "" {
@@ -133,4 +150,31 @@ func roleARN(arn string) (string, error) {
 		return "", invalid("caller is not an assumed role")
 	}
 	return "arn:" + parts[1] + ":iam::" + parts[4] + ":role/" + res[1], nil
+}
+
+func (a aws) checkAudience(u *url.URL, headers map[string]string) error {
+	var value string
+	var found bool
+	for k, v := range headers {
+		if strings.EqualFold(k, audienceHeader) {
+			value, found = v, true
+		}
+	}
+	if !found || a.audience == "" || value != a.audience {
+		return invalid("aws proof audience mismatch")
+	}
+	signed := u.Query().Get("X-Amz-SignedHeaders")
+	for k, v := range headers {
+		if strings.EqualFold(k, "Authorization") {
+			if _, rest, ok := strings.Cut(v, "SignedHeaders="); ok {
+				signed, _, _ = strings.Cut(rest, ",")
+			}
+		}
+	}
+	for _, h := range strings.Split(signed, ";") {
+		if strings.EqualFold(strings.TrimSpace(h), audienceHeader) {
+			return nil
+		}
+	}
+	return invalid("aws proof audience header is not signed")
 }

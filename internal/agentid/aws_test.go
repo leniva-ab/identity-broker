@@ -49,10 +49,10 @@ func stsServer(t *testing.T, arn string, hits *atomic.Int32) (*httptest.Server, 
 func TestAWS(t *testing.T) {
 	var hits atomic.Int32
 	srv, client, allow := stsServer(t, "arn:aws:sts::123456789012:assumed-role/agent/session", &hits)
-	v := newAWS(client, allow)
+	v := newAWS(brokerURL, client, allow)
 	ctx := context.Background()
-	good := srv.URL + "/?Action=GetCallerIdentity&Version=2011-06-15&X-Amz-Signature=abc"
-	hdr := map[string]string{"X-Amz-Date": "20261214T000000Z"}
+	good := srv.URL + "/?Action=GetCallerIdentity&Version=2011-06-15&X-Amz-SignedHeaders=host%3Bx-ibroker-audience&X-Amz-Signature=abc"
+	hdr := map[string]string{"X-Amz-Date": "20261214T000000Z", "X-Ibroker-Audience": brokerURL}
 
 	for _, m := range []string{"POST", "GET"} {
 		p, err := v.Verify(ctx, presigned(t, good, m, hdr))
@@ -66,17 +66,21 @@ func TestAWS(t *testing.T) {
 
 	before := hits.Load()
 	bad := map[string]string{
-		"not base64":     "%%%",
-		"not json":       base64.StdEncoding.EncodeToString([]byte("nope")),
-		"wrong action":   presigned(t, srv.URL+"/?Action=AssumeRole", "POST", hdr),
-		"missing action": presigned(t, srv.URL+"/", "POST", hdr),
-		"http scheme":    presigned(t, strings.Replace(srv.URL, "https://", "http://", 1)+"/?Action=GetCallerIdentity", "POST", hdr),
-		"bad method":     presigned(t, good, "DELETE", hdr),
-		"userinfo":       presigned(t, strings.Replace(srv.URL, "https://", "https://u:p@", 1)+"/?Action=GetCallerIdentity", "POST", hdr),
-		"non-sts host":   presigned(t, "https://evil.example.com/?Action=GetCallerIdentity", "POST", hdr),
-		"suffix host":    presigned(t, "https://sts.amazonaws.com.evil.example/?Action=GetCallerIdentity", "POST", hdr),
-		"prefix host":    presigned(t, "https://evilsts.amazonaws.com/?Action=GetCallerIdentity", "POST", hdr),
-		"sub of region":  presigned(t, "https://x.sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity", "POST", hdr),
+		"not base64":        "%%%",
+		"not json":          base64.StdEncoding.EncodeToString([]byte("nope")),
+		"wrong action":      presigned(t, srv.URL+"/?Action=AssumeRole", "POST", hdr),
+		"missing action":    presigned(t, srv.URL+"/", "POST", hdr),
+		"http scheme":       presigned(t, strings.Replace(srv.URL, "https://", "http://", 1)+"/?Action=GetCallerIdentity", "POST", hdr),
+		"bad method":        presigned(t, good, "DELETE", hdr),
+		"userinfo":          presigned(t, strings.Replace(srv.URL, "https://", "https://u:p@", 1)+"/?Action=GetCallerIdentity", "POST", hdr),
+		"no audience":       presigned(t, good, "POST", map[string]string{"X-Amz-Date": "x"}),
+		"wrong audience":    presigned(t, good, "POST", map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": "https://evil.example"}),
+		"audience unsigned": presigned(t, srv.URL+"/?Action=GetCallerIdentity&X-Amz-SignedHeaders=host", "POST", hdr),
+		"s3 bucket host":    presigned(t, "https://sts.s3-us-west-2.amazonaws.com/?Action=GetCallerIdentity", "POST", hdr),
+		"non-sts host":      presigned(t, "https://evil.example.com/?Action=GetCallerIdentity", "POST", hdr),
+		"suffix host":       presigned(t, "https://sts.amazonaws.com.evil.example/?Action=GetCallerIdentity", "POST", hdr),
+		"prefix host":       presigned(t, "https://evilsts.amazonaws.com/?Action=GetCallerIdentity", "POST", hdr),
+		"sub of region":     presigned(t, "https://x.sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity", "POST", hdr),
 	}
 	for name, tok := range bad {
 		if _, err := v.Verify(ctx, tok); err == nil {
@@ -90,16 +94,19 @@ func TestAWS(t *testing.T) {
 
 func TestAWSDefaultHostAllowlist(t *testing.T) {
 	for host, want := range map[string]bool{
-		"sts.amazonaws.com":               true,
-		"sts.eu-north-1.amazonaws.com":    true,
-		"sts.us-gov-west-1.amazonaws.com": true,
-		"sts.amazonaws.com:443":           false,
-		"sts..amazonaws.com":              false,
-		"sts.-.amazonaws.com":             false,
-		"sts.amazonaws.com.evil.com":      false,
-		"STS.amazonaws.com":               false,
-		"amazonaws.com":                   false,
-		"":                                false,
+		"sts.amazonaws.com":                true,
+		"sts.eu-north-1.amazonaws.com":     true,
+		"sts.us-gov-west-1.amazonaws.com":  true,
+		"sts.s3-us-west-2.amazonaws.com":   false,
+		"sts.s3-external-1.amazonaws.com":  false,
+		"sts-fips.us-east-1.amazonaws.com": true,
+		"sts.amazonaws.com:443":            false,
+		"sts..amazonaws.com":               false,
+		"sts.-.amazonaws.com":              false,
+		"sts.amazonaws.com.evil.com":       false,
+		"STS.amazonaws.com":                false,
+		"amazonaws.com":                    false,
+		"":                                 false,
 	} {
 		if got := stsHost(host); got != want {
 			t.Errorf("%q: got %v want %v", host, got, want)
@@ -110,8 +117,8 @@ func TestAWSDefaultHostAllowlist(t *testing.T) {
 func TestAWSRejectsNonRoleAndRedirect(t *testing.T) {
 	var hits atomic.Int32
 	srv, client, allow := stsServer(t, "arn:aws:iam::123456789012:user/bob", &hits)
-	v := newAWS(client, allow)
-	tok := presigned(t, srv.URL+"/?Action=GetCallerIdentity", "POST", map[string]string{"X-Amz-Date": "x"})
+	v := newAWS(brokerURL, client, allow)
+	tok := presigned(t, srv.URL+"/?Action=GetCallerIdentity", "POST", map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": brokerURL})
 	if _, err := v.Verify(context.Background(), tok); err == nil {
 		t.Fatal("iam user accepted as role")
 	}
@@ -121,7 +128,7 @@ func TestAWSRejectsNonRoleAndRedirect(t *testing.T) {
 	}))
 	t.Cleanup(redir.Close)
 	ru, _ := url.Parse(redir.URL)
-	v = newAWS(redir.Client(), func(h string) bool { return h == ru.Host })
+	v = newAWS(brokerURL, redir.Client(), func(h string) bool { return h == ru.Host })
 	if _, err := v.Verify(context.Background(), presigned(t, redir.URL+"/?Action=GetCallerIdentity", "POST", nil)); err == nil {
 		t.Fatal("redirect followed")
 	}
@@ -140,5 +147,40 @@ func TestNormalizeARN(t *testing.T) {
 		if _, err := roleARN(in); err == nil {
 			t.Errorf("%q accepted", in)
 		}
+	}
+}
+
+func TestAWSAuthorizationHeaderSignedHeaders(t *testing.T) {
+	var hits atomic.Int32
+	srv, client, allow := stsServer(t, "arn:aws:sts::123456789012:assumed-role/agent/s", &hits)
+	v := newAWS(brokerURL, client, allow)
+	u := srv.URL + "/?Action=GetCallerIdentity"
+	h := func(auth string) map[string]string {
+		return map[string]string{"X-Amz-Date": "x", "X-Ibroker-Audience": brokerURL, "Authorization": auth}
+	}
+	ok := "AWS4-HMAC-SHA256 Credential=x, SignedHeaders=host;x-amz-date;x-ibroker-audience, Signature=y"
+	if _, err := v.Verify(context.Background(), presigned(t, u, "POST", h(ok))); err != nil {
+		t.Fatal(err)
+	}
+	no := "AWS4-HMAC-SHA256 Credential=x, SignedHeaders=host;x-amz-date, Signature=y"
+	if _, err := v.Verify(context.Background(), presigned(t, u, "POST", h(no))); err == nil {
+		t.Fatal("unsigned audience accepted")
+	}
+}
+
+func TestAWSResponseShape(t *testing.T) {
+	for name, body := range map[string]string{
+		"wrong root": `<Other xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult></Other>`,
+		"wrong ns":   `<GetCallerIdentityResponse xmlns="https://evil.example/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+		"duplicate":  `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/a/s</Arn></GetCallerIdentityResult><GetCallerIdentityResult><Arn>arn:aws:sts::123456789012:assumed-role/b/s</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`,
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		u, _ := url.Parse(srv.URL)
+		v := newAWS(brokerURL, srv.Client(), func(h string) bool { return h == u.Host })
+		tok := presigned(t, srv.URL+"/?Action=GetCallerIdentity&X-Amz-SignedHeaders=x-ibroker-audience", "POST", map[string]string{"X-Ibroker-Audience": brokerURL})
+		if _, err := v.Verify(context.Background(), tok); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+		srv.Close()
 	}
 }
