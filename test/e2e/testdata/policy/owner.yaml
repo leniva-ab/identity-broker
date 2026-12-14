@@ -7,6 +7,8 @@ trusted_workflow_repositories:
   - { id: 1000002, name: shared-workflows }
   - { id: 1000003, name: repo-templates }
 onboarding_agent:
-  url: https://agent.example.test
+  url: https://agent.e2e.test
   identity:
-    gcp_service_account: agent@p.iam.gserviceaccount.com
+    gcp_service_account: ibroker-agent@e2e.iam.gserviceaccount.com
+enterprise: acme-ent
+control_repository_ids: [2000001]

@@ -85,4 +85,23 @@ services:
     environment:
       <<: *broker-env
       IBROKER_MODE: onboarding
+      # Accepts the agent's token from the fake issuer; no cloud proof exists in compose.
+      IBROKER_TEST_ONLY_AGENT_IDENTITY: "1"
       PORT: "8081"
+
+  # The onboarding agent of the owner's cloud: GitHub's manifest redirect lands here, it imports the
+  # key into the custody the broker verifies against. The variant files place it in the network
+  # namespace of a broker service (it reaches the onboarding service on loopback) and give it the
+  # cloud wiring. The test-only identity switch makes it present a token of the fake issuer.
+  agent:
+    <<: *broker
+    environment:
+      <<: *broker-env
+      IBROKER_CONFIG: /etc/ibroker/agent.yaml
+      IBROKER_MODE: onboarding-agent
+      IBROKER_ALLOW_EMULATOR: "1"
+      IBROKER_TEST_ONLY_AGENT_IDENTITY: "1"
+      PORT: "8082"
+    volumes:
+      - ./bin/e2e/${E2E_VARIANT:-aws}/agent.yaml:/etc/ibroker/agent.yaml:ro
+      - ./bin/e2e/certs/ca.pem:/certs/ca.pem:ro

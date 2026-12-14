@@ -16,7 +16,20 @@ services:
     <<: *gcp-broker
     ports:
       - "127.0.0.1:${E2E_ONBOARDING_PORT:-18081}:8081"
+      # The agent shares this service's network namespace, so its port is published here.
+      - "127.0.0.1:${E2E_AGENT_PORT:-18082}:8082"
     environment:
       <<: *gcp-env
       IBROKER_MODE: onboarding
       PORT: "8081"
+  agent:
+    network_mode: service:onboarding
+    depends_on:
+      firestore:
+        condition: service_healthy
+      fakes:
+        condition: service_healthy
+      onboarding:
+        condition: service_started
+    environment:
+      <<: *gcp-env

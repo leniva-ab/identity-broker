@@ -194,17 +194,20 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 				t.Fatal("registration written without a valid callback")
 			}
 		}
-		if r := e.do("GET", e.onb.URL+"/v1/apps/callback?code=x", nil, nil); r.status != 400 || r.reason != "BAD_REQUEST" {
+		// The agent refuses a callback without a state before it asks the broker anything.
+		if r := e.do("GET", e.agent.URL+"/callback?code=x", nil, nil); r.status != 400 {
 			t.Fatalf("missing state: %d %s", r.status, r.raw)
 		}
-		e.wantDeny(e.do("GET", e.onb.URL+"/v1/apps/callback?code=x&state=forged", nil, nil), 400, "BAD_REQUEST")
+		e.agentRefused(e.agentCallback("x", "forged"))
+		e.wantDenied("BAD_REQUEST", 1)
 		noImport()
 
 		// Expired: the state outlives its ten minutes.
 		state := e.startOnly("deps-approve")
 		e.f.skew.Store(int64(11 * time.Minute))
-		e.wantDeny(e.do("GET", e.onb.URL+"/v1/apps/callback?code=x&state="+state, nil, nil), 400, "BAD_REQUEST")
+		e.agentRefused(e.agentCallback("x", state))
 		e.f.skew.Store(0)
+		e.wantDenied("BAD_REQUEST", 2)
 		noImport()
 
 		// Reused: only the first callback may import.
@@ -212,11 +215,11 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		for i := range 2 {
 			code := "reuse-" + strconv.Itoa(i)
 			e.gh.SetConversion(code, e.conversion("deps-approve"))
-			r := e.do("GET", e.onb.URL+"/v1/apps/callback?code="+code+"&state="+state, nil, nil)
+			r := e.agentCallback(code, state)
 			if i == 0 {
 				e.wantOK(r)
 			} else {
-				e.wantDeny(r, 400, "BAD_REQUEST")
+				e.agentRefused(r)
 			}
 		}
 		imports := 0
@@ -255,7 +258,7 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 			conv := e.conversion("release")
 			conv.AppID = newApp
 			e.gh.SetConversion("rot-code", conv)
-			e.wantOK(e.do("GET", e.onb.URL+"/v1/apps/callback?code=rot-code&state="+u.URL[strings.LastIndex(u.URL, "/")+1:], nil, nil))
+			e.wantOK(e.agentCallback("rot-code", u.URL[strings.LastIndex(u.URL, "/")+1:]))
 
 			mint := func(inst int64) int {
 				e.wantOK(e.exchangeClaims(releaseClaims(), nil, "release", nil, nil))
@@ -411,16 +414,7 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 		} {
 			e := newEnv(t, opts{skipOnboard: true})
 			e.rec.Reset()
-			e.wantDeny(e.onboard("deps-approve", mut), 400, "ONBOARDING_MISMATCH")
-			ks, _ := e.custody.Describe(context.Background(), config.KeyRefFor(&e.bundle.Owner, e.cfg.DeployKeyRing(), ownerID, "deps-approve"))
-			if ks != core.KeyEmpty {
-				t.Fatalf("%s: key imported", name)
-			}
-			for _, ev := range e.rec.Events() {
-				if ev.Key == "kms.import" || ev.Key == "secrets.put" || ev.Key == "store.put_registration" {
-					t.Fatalf("%s: %s after a mismatch", name, ev.Key)
-				}
-			}
+			e.agentMismatch(name, e.onboard("deps-approve", mut))
 		}
 	})
 
@@ -630,6 +624,8 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 			}
 		})
 	})
+
+	runAgentAdversarial(t)
 
 	t.Run("A-13", func(t *testing.T) { sweep(t) })
 }

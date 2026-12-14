@@ -38,10 +38,10 @@ import (
 // exports these addresses; the issuer and GitHub URLs are the ones the broker reaches inside the
 // compose network, because they end up in the signed tokens and the manifest conversions.
 type stack struct {
-	exchange, onboarding, control string
-	issuer                        string
-	version                       string
-	hc                            *http.Client
+	exchange, onboarding, agent, control string
+	issuer                               string
+	version                              string
+	hc                                   *http.Client
 }
 
 func envOrFatal(t *testing.T, k string) string {
@@ -57,6 +57,7 @@ func newStack(t *testing.T) *stack {
 	t.Helper()
 	return &stack{
 		exchange: envOrFatal(t, "IBROKER_E2E_EXCHANGE_URL"), onboarding: envOrFatal(t, "IBROKER_E2E_ONBOARDING_URL"),
+		agent:   envOrFatal(t, "IBROKER_E2E_AGENT_URL"),
 		control: envOrFatal(t, "IBROKER_E2E_CONTROL_URL"), issuer: envOrFatal(t, "IBROKER_E2E_ISSUER"),
 		version: envOrFatal(t, "IBROKER_E2E_VERSION"), hc: &http.Client{Timeout: 30 * time.Second},
 	}
@@ -190,8 +191,9 @@ type appCreds struct {
 	slug   string
 }
 
-// onboard runs the real onboarding flow for role against the fake GitHub: start, page, callback.
-func (s *stack) onboard(t *testing.T, role string, a appCreds, bundle *policy.Bundle) {
+// onboard runs the real onboarding flow for role against the fake GitHub: start, page, then the
+// redirect to the agent, which claims, converts, imports and reports. It returns the done page.
+func (s *stack) onboard(t *testing.T, role string, a appCreds, bundle *policy.Bundle) string {
 	t.Helper()
 	m := bundle.Manifests[role]
 	conv := core.Conversion{
@@ -220,10 +222,11 @@ func (s *stack) onboard(t *testing.T, role string, a appCreds, bundle *policy.Bu
 	if page.status != 200 || !bytes.Contains(page.raw, []byte(`name="manifest"`)) {
 		t.Fatalf("onboarding page: %d %s", page.status, page.raw)
 	}
-	cb := s.do(t, "GET", s.onboarding+"/v1/apps/callback?code="+code+"&state="+state, nil, nil)
-	if cb.status != 200 {
-		t.Fatalf("callback %s: %d %s", role, cb.status, cb.raw)
+	cb := s.do(t, "GET", s.agent+"/callback?code="+code+"&state="+state, nil, nil)
+	if cb.status != 200 || !bytes.Contains(cb.raw, []byte("Outcome: imported")) {
+		t.Fatalf("agent callback %s: %d %s", role, cb.status, cb.raw)
 	}
+	return string(cb.raw)
 }
 
 func (s *stack) exchangeToken(t *testing.T, token, role string) reply {
@@ -325,6 +328,7 @@ func runCompose(t *testing.T, cloud string) {
 	t.Run("healthz", func(t *testing.T) {
 		s.waitHealthy(t, s.exchange, true)
 		s.waitHealthy(t, s.onboarding, true)
+		s.waitHealthy(t, s.agent, false)
 		s.waitHealthy(t, s.control, false)
 	})
 
@@ -354,7 +358,15 @@ func runCompose(t *testing.T, cloud string) {
 
 	t.Run("onboard", func(t *testing.T) {
 		for _, role := range roles {
-			s.onboard(t, role, apps[role], bundle)
+			done := s.onboard(t, role, apps[role], bundle)
+			// No installer is registered, so the done page lists the manual install.
+			if role == "deps-approve" {
+				for _, want := range []string{"https://fakes:8442/apps/leniva-ab-deps-approve/installations/new", "service-a"} {
+					if !strings.Contains(done, want) {
+						t.Fatalf("done page of %s lacks %q: %s", role, want, done)
+					}
+				}
+			}
 		}
 		// A second onboarding of a registered role is refused, which proves the registration
 		// reached the shared store.

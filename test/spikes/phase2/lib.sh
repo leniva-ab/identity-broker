@@ -210,17 +210,17 @@ audit() {
     if [ -n "${1:-}" ]; then jq -c --arg id "$1" 'select(.ID == $id)'; else cat; fi
 }
 
-# audit_has <role> <rotate: true|false> [owner id]: the broker audited an accepted onboarding callback for the role (and owner).
+# audit_has <role> <rotate: true|false> [owner id]: the broker audited an accepted onboarding result (the agent's report, verified by the broker) for the role (and owner).
 audit_has() {
   audit | jq -e -s --arg r "$1" --argjson rot "$2" --argjson o "${3:-0}" \
-    'any(.[]; .Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))' \
+    'any(.[]; .Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "result" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))' \
     >/dev/null
 }
 
-# app_id_of <role> <rotate> [owner id]: App ID of the latest accepted callback (for the owner).
+# app_id_of <role> <rotate> [owner id]: App ID of the latest accepted result (for the owner).
 app_id_of() {
   audit | jq -s -r --arg r "$1" --argjson rot "$2" --argjson o "${3:-0}" \
-    '[.[] | select(.Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "callback" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))] | last | .Detail.app_id // empty'
+    '[.[] | select(.Kind == "onboarding" and .Decision == "allow" and .Role == $r and .Detail.event == "result" and ((.Detail.rotate // false) == $rot) and ($o == 0 or .OwnerID == $o))] | last | .Detail.app_id // empty'
 }
 
 # need_role <role>...: spikes that need an App fail with the onboarding step instead of minting
@@ -234,7 +234,8 @@ need_role() {
 
 # onboard <role> [rotate|promote] [login]: asks the broker for the one-time App creation URL with
 # fake-OIDC claims that satisfy the owner's onboarding anchor, shows it in the cmux browser, then
-# waits for the audited callback. The owner clicks "Create GitHub App" and installs the App.
+# waits for the audited result. The owner clicks "Create GitHub App"; GitHub then redirects the
+# browser to the onboarding agent from owner.yaml, which imports the key; the owner installs the App.
 onboard() {
   local role=$1 mode=${2:-start} login=${3:-$ORG} oid pid body jq_rot=false
   oid=$(uid "$login")
@@ -262,15 +263,19 @@ onboard() {
   url=$(jq -r .url <<<"$out")
   slug=$login-$role
   [ "$jq_rot" = true ] && slug=$slug-2
+  local agent_url
+  agent_url=$(sed -n 's/^  url: *//p' "$LIB_DIR/policy/$login/owner.yaml" | head -n 1)
   echo "1. Create the App: $url"
+  echo "   GitHub then redirects the browser to the onboarding agent: ${agent_url:-<onboarding_agent.url of owner.yaml>}/callback?code=...&state=..."
+  echo "   The agent claims the state, imports the key and shows \"Outcome: imported\"."
   echo "2. Install it (all spike repositories): https://github.com/apps/$slug/installations/new/permissions?target_id=$oid"
   muximate cmux-browser-open "$url" || echo "(browser open failed; open the URL above yourself)"
   local deadline=$((SECONDS + 600))
   until audit_has "$role" "$jq_rot" "$oid"; do
-    [ $SECONDS -lt $deadline ] || die "no accepted callback for $role within 10 minutes"
+    [ $SECONDS -lt $deadline ] || die "no accepted result for $role within 10 minutes"
     pace
   done
-  echo "callback accepted for $role (rotate=$jq_rot), App ID $(app_id_of "$role" "$jq_rot" "$oid")"
+  echo "result accepted for $role (rotate=$jq_rot), App ID $(app_id_of "$role" "$jq_rot" "$oid")"
 }
 
 # --- fake OIDC claims, sign, mint, revoke -----------------------------------------------------

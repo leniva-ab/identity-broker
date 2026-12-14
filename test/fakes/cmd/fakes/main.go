@@ -65,6 +65,7 @@ func runServe(args []string) error {
 	oidcAddr := fs.String("oidc-addr", ":8441", "listen address of the fake OIDC issuer (HTTPS)")
 	ghAddr := fs.String("github-addr", ":8442", "listen address of the fake GitHub (HTTPS)")
 	ctlAddr := fs.String("control-addr", ":8443", "listen address of the control API (plain HTTP)")
+	ctlTLSAddr := fs.String("control-tls-addr", ":8444", "listen address of the same control API over HTTPS, for the onboarding agent's token request")
 	oidcURL := fs.String("oidc-url", "", "URL the broker reaches the issuer under (required)")
 	ghURL := fs.String("github-url", "", "URL the broker reaches GitHub under (required)")
 	cert := fs.String("tls-cert", "", "certificate file (required)")
@@ -80,7 +81,7 @@ func runServe(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	errc := make(chan error, 3)
+	errc := make(chan error, 4)
 	var servers []*http.Server
 	start := func(addr string, h http.Handler, tls bool) error {
 		ln, err := net.Listen("tcp", addr)
@@ -104,7 +105,11 @@ func runServe(args []string) error {
 	if err := start(*ghAddr, gh.Handler(), true); err != nil {
 		return err
 	}
-	if err := start(*ctlAddr, newControl(iss, gh), false); err != nil {
+	ctl := newControl(iss, gh)
+	if err := start(*ctlAddr, ctl, false); err != nil {
+		return err
+	}
+	if err := start(*ctlTLSAddr, ctl, true); err != nil {
 		return err
 	}
 	select {

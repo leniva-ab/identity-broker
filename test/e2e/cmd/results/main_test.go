@@ -32,7 +32,7 @@ func TestMissing(t *testing.T) {
 	for _, id := range expected() {
 		res = append(res, result{TestID: id, Result: "pass"})
 	}
-	if len(res) != 32+5+7+5 {
+	if len(res) != 39+5+7+5 {
 		t.Fatalf("%d expected ids", len(res))
 	}
 	if m := missing(res); len(m) != 0 {
@@ -42,8 +42,8 @@ func TestMissing(t *testing.T) {
 		t.Fatalf("missing %v", m)
 	}
 	for _, id := range expected() {
-		if id == "identity-broker/A-22" {
-			t.Fatal("A-22 must not be expected")
+		if id == "identity-broker/A-22" || id == "identity-broker/A-38" {
+			t.Fatalf("%s must not be expected", id)
 		}
 	}
 }

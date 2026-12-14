@@ -5,8 +5,10 @@ package app
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/config"
@@ -76,7 +78,12 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 		if ad.Slots != nil {
 			for _, o := range cfg.Owners {
 				bundle := b.ByOwner[o.OwnerID]
-				for role := range bundle.Manifests {
+				// The installer App has no manifest but a key slot all the same.
+				roles := slices.Collect(maps.Keys(bundle.Manifests))
+				if _, ok := bundle.Policies[policy.RoleInstaller]; ok {
+					roles = append(roles, policy.RoleInstaller)
+				}
+				for _, role := range roles {
 					ref := config.KeyRefFor(&bundle.Owner, cfg.DeployKeyRing(), o.OwnerID, role)
 					ad.Slots.Create(ref)
 					ad.Slots.Create(ref + "-next")

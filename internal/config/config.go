@@ -206,14 +206,12 @@ func (c *Config) validateAgent() error {
 	case a.BrokerURL == "":
 		return errors.New("agent.broker_url is required")
 	}
-	if err := checkURL(c.Cloud == "local", a.BrokerURL); err != nil {
+	// Plain http is allowed on loopback on every cloud: that traffic never leaves the host.
+	if err := checkURL(true, a.BrokerURL); err != nil {
 		return fmt.Errorf("agent.broker_url: %w", err)
 	}
 	if err := checkURL(c.Cloud == "local", c.GitHubAPI); err != nil {
 		return fmt.Errorf("github_api: %w", err)
-	}
-	if c.Cloud != "local" && (a.LocalTokenURL != "" || a.LocalClaims != nil) {
-		return errors.New("agent.local_token_url and agent.local_claims are only allowed with cloud local")
 	}
 	switch c.Cloud {
 	case "gcp":
@@ -231,6 +229,8 @@ func (c *Config) validateAgent() error {
 		if a.LocalTokenURL == "" {
 			return errors.New("agent.local_token_url is required with cloud local")
 		}
+	}
+	if a.LocalTokenURL != "" {
 		if err := checkURL(true, a.LocalTokenURL); err != nil {
 			return fmt.Errorf("agent.local_token_url: %w", err)
 		}

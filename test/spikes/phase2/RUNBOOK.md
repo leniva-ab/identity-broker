@@ -97,14 +97,15 @@ fallback is required: also amend SPEC §7A and §17.3 in the same commit series.
 `lib.sh onboard <role>` signs fake-OIDC claims that satisfy the owner's onboarding anchor
 (workflow `identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main`, actor ID
 88633794), asks the broker for the one-time creation URL, opens it in the cmux browser, and waits
-for the audited callback. The owner then does exactly this:
+for the audited result. The owner then does exactly this:
 
 1. The browser opens `http://127.0.0.1:8080/v1/apps/onboarding/<state>`. It posts the manifest to
    `https://github.com/organizations/leniva-ab/settings/apps/new?state=<state>` (for the user
    owner: `https://github.com/settings/apps/new?state=<state>`). The name is prefilled
    (`leniva-ab-<role>`). Click **Create GitHub App**.
-2. GitHub redirects to `http://127.0.0.1:8080/v1/apps/callback?...`. The page says "App registered."
-   The script prints `callback accepted for <role>, App ID <id>`.
+2. GitHub redirects to the onboarding agent of `owner.yaml` (`<onboarding_agent.url>/callback?...`). The agent
+   claims the state, converts the code, imports the key and its page says "Outcome: imported."
+   The script prints `result accepted for <role>, App ID <id>`.
 3. Install the App with the URL the script prints:
    `https://github.com/apps/leniva-ab-<role>/installations/new/permissions?target_id=<owner id>`
    (owner ID 152985083 for `leniva-ab`). Pick `leniva-ab`, **Only select repositories**, choose `ibroker-spike-a` and `ibroker-spike-b`, click **Install**.

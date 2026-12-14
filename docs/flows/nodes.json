@@ -86,6 +86,13 @@
     "sub": "one binary, one mode per service"
   },
   {
+    "id": "agent",
+    "category": "brk",
+    "badge": "OUR CODE · AGENT",
+    "name": "Onboarding agent",
+    "sub": "owner's cloud"
+  },
+  {
     "id": "kms",
     "category": "cloud",
     "badge": {

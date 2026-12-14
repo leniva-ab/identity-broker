@@ -1,0 +1,22 @@
+# Onboarding agent config of the `cloud: aws` compose variant. The agent shares the emulator's
+# network namespace with the brokers, so it reaches the onboarding service on loopback. Its identity
+# token comes from the fake issuer (IBROKER_TEST_ONLY_AGENT_IDENTITY=1 in compose.yaml), with the
+# claims the broker's fake agent verifier turns into the identity owner.yaml registers.
+cloud: aws
+mode: onboarding-agent
+github_api: https://fakes:8442
+aws:
+  region: us-east-1
+  endpoint: https://127.0.0.1:9297
+agent:
+  owner_id: 9000001
+  broker_url: http://127.0.0.1:8081
+  aws_account: "123456789012"
+  local_token_url: https://fakes:8444/control/oidc/sign
+  local_claims:
+    iss: https://fakes:8441
+    aud: https://broker.e2e.test
+    jti: agent-e2e
+    sub: ibroker-agent@e2e.iam.gserviceaccount.com
+    repository_owner_id: "9000001"
+    repository_id: "1"

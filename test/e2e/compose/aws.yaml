@@ -7,6 +7,7 @@ services:
     ports:
       - "127.0.0.1:${E2E_EXCHANGE_PORT:-18080}:8080"
       - "127.0.0.1:${E2E_ONBOARDING_PORT:-18081}:8081"
+      - "127.0.0.1:${E2E_AGENT_PORT:-18082}:8082"
   exchange: &aws-broker
     network_mode: service:aws
     depends_on:
@@ -27,3 +28,7 @@ services:
       <<: *aws-env
       IBROKER_MODE: onboarding
       PORT: "8081"
+  agent:
+    <<: *aws-broker
+    environment:
+      <<: *aws-env

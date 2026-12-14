@@ -1,0 +1,52 @@
+- name: apply from org-config on main in the approval environment
+  rule: install-role-apps
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-config
+    runner_environment: github-hosted
+  request: { permissions: { enterprise_organization_installations: write } }
+  expect: allow
+- name: apply from another repository is denied
+  rule: install-role-apps
+  claims:
+    repository_id: 3000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-config
+    runner_environment: github-hosted
+  request: { permissions: { enterprise_organization_installations: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: repository_id
+- name: apply without the approval environment is denied
+  rule: install-role-apps
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    runner_environment: github-hosted
+  request: { permissions: { enterprise_organization_installations: write } }
+  expect: deny
+  reason: NO_MATCHING_RULE
+  matcher: environment
+- name: permissions outside the installer set are denied
+  rule: install-role-apps
+  claims:
+    repository_id: 2000001
+    ref: refs/heads/main
+    ref_protected: true
+    job_workflow_ref: "leniva-ab/shared-workflows/.github/workflows/org-config-apply.yml@refs/heads/main"
+    event_name: workflow_dispatch
+    environment: org-config
+    runner_environment: github-hosted
+  request: { permissions: { administration: write } }
+  expect: deny
+  reason: SCOPE_EXCEEDS_POLICY

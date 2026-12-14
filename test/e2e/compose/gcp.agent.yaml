@@ -1,0 +1,21 @@
+# Onboarding agent config of the `cloud: gcp` compose variant. Custody and secrets are the
+# Firestore-backed test fakes the onboarding service uses (IBROKER_TEST_ONLY_GCP_FAKES in gcp.yaml);
+# gcp.key_ring only satisfies the config check, because the test-only identity switch also makes
+# the agent take bare key references. The agent shares the onboarding service's network namespace.
+cloud: gcp
+mode: onboarding-agent
+github_api: https://fakes:8442
+gcp:
+  project: ibroker-e2e
+  key_ring: projects/ibroker-e2e/locations/global/keyRings/e2e
+agent:
+  owner_id: 9000001
+  broker_url: http://127.0.0.1:8081
+  local_token_url: https://fakes:8444/control/oidc/sign
+  local_claims:
+    iss: https://fakes:8441
+    aud: https://broker.e2e.test
+    jti: agent-e2e
+    sub: ibroker-agent@e2e.iam.gserviceaccount.com
+    repository_owner_id: "9000001"
+    repository_id: "1"

@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leniva-ab/identity-broker/internal/agent"
+	"github.com/leniva-ab/identity-broker/internal/agentid"
 	"github.com/leniva-ab/identity-broker/internal/app"
 	auditmem "github.com/leniva-ab/identity-broker/internal/audit/memory"
 	"github.com/leniva-ab/identity-broker/internal/config"
@@ -56,6 +59,9 @@ const (
 	repoFull = int64(5000002) // repository that already has commits
 	repoFor  = int64(4000001) // belongs to another owner
 	repoMan  = int64(2000004) // leniva-ab/platform-manifest
+
+	// agentSA is the identity the bundle's owner.yaml registers for the onboarding agent.
+	agentSA = "ibroker-agent@e2e.iam.gserviceaccount.com"
 
 	wfRelease = "leniva-ab/shared-workflows/.github/workflows/release-tag.yml@refs/heads/main"
 	wfOnboard = "leniva-ab/identity-broker-policy/.github/workflows/onboard.yml@refs/heads/main"
@@ -198,6 +204,8 @@ type env struct {
 	bundle        *policy.Bundle
 	exch          *httptest.Server
 	onb           *httptest.Server
+	agent         *httptest.Server
+	agentSub      string // identity the agent's token carries
 	appIDs        map[string]int64
 	hookSec       map[string][]byte
 	slugs         map[string]string
@@ -246,10 +254,13 @@ func newEnv(t *testing.T, o opts) *env {
 	}
 	e.cfg, e.bundle = cfg, bundles.ByOwner[ownerID]
 
+	verifier := idgithub.NewVerifier(idgithub.VerifierOptions{
+		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
+	})
 	ad := app.Adapters{
-		Verifier: trace.WrapVerifier(idgithub.NewVerifier(idgithub.VerifierOptions{
-			Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
-		}), e.rec),
+		Verifier: trace.WrapVerifier(verifier, e.rec),
+		// The agent's cloud identity is not a port the flows draw, so it is not traced.
+		Agent:   agentid.NewFake(verifier),
 		Custody: trace.WrapCustody(flakyCustody{e.custody, e.f}, e.rec),
 		Store:   trace.WrapStore(flakyStore{e.store, e.f}, e.rec),
 		Audit:   trace.WrapAudit(e.audit, e.rec),
@@ -265,6 +276,18 @@ func newEnv(t *testing.T, o opts) *env {
 	e.onb.Start()
 	t.Cleanup(e.exch.Close)
 	t.Cleanup(e.onb.Close)
+
+	// The agent shares the broker's custody and secret store, as it does in the owner's cloud, and
+	// reaches GitHub with the same traced client.
+	e.agentSub = agentSA
+	e.agent = httptest.NewServer(agent.New(agent.Deps{
+		Config: agent.Config{OwnerID: ownerID, BrokerURL: e.onb.URL},
+		Token: func(context.Context) (string, error) {
+			return e.tok(map[string]any{"sub": e.agentSub, "repository_id": "1"}, nil), nil
+		},
+		SCM: ad.SCM, Custody: ad.Custody, Secrets: ad.Secrets,
+	}))
+	t.Cleanup(e.agent.Close)
 
 	repos := []core.Repo{
 		{ID: repoA, OwnerID: ownerID, Name: "service-a", FullName: "leniva-ab/service-a"},
@@ -450,7 +473,8 @@ func (e *env) conversion(role string) core.Conversion {
 	return c
 }
 
-// onboard runs the real onboarding HTTP flow for role: start, page, callback with a fake code.
+// onboard runs the real onboarding flow for role: start, page, then the browser's redirect from
+// GitHub to the agent, which claims, converts, imports and reports. It returns the agent's answer.
 func (e *env) onboard(role string, mutate func(*core.Conversion)) res {
 	e.t.Helper()
 	conv := e.conversion(role)
@@ -461,48 +485,67 @@ func (e *env) onboard(role string, mutate func(*core.Conversion)) res {
 	code := "code-" + randHex(8)
 	e.gh.SetConversion(code, conv)
 
-	startTok := e.tok(map[string]any{
-		"repository_id": strconv.FormatInt(policyRepo, 10), "repository": "leniva-ab/identity-broker-policy",
-		"job_workflow_ref": wfOnboard, "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
-	}, nil)
-	body, _ := json.Marshal(map[string]any{"role": role})
-	start := e.do("POST", e.onb.URL+"/v1/apps/onboarding", map[string]string{"Authorization": "Bearer " + startTok}, body)
+	state, start := e.start(role)
 	if start.status != 200 {
 		return start
 	}
-	var u struct {
-		URL string `json:"url"`
-	}
-	if err := json.Unmarshal(start.raw, &u); err != nil || u.URL == "" {
-		e.t.Fatalf("start body: %s", start.raw)
-	}
-	state := u.URL[strings.LastIndex(u.URL, "/")+1:]
-	page := e.do("GET", u.URL, nil, nil)
+	page := e.do("GET", e.onb.URL+"/v1/apps/onboarding/"+state, nil, nil)
 	if page.status != 200 || !bytes.Contains(page.raw, []byte(`name="manifest"`)) || page.hdr.Get("Content-Security-Policy") == "" {
 		e.t.Fatalf("onboarding page: %d %s", page.status, page.raw)
 	}
 	if policy.WebhookRole(role) {
 		e.hookSec[role] = secret
 	}
-	return e.do("GET", e.onb.URL+"/v1/apps/callback?code="+code+"&state="+state, nil, nil)
+	return e.agentCallback(code, state)
 }
 
-// callback runs only the callback for an already started state (state and code chosen by the caller).
-func (e *env) startOnly(role string) (state string) {
+// start posts the onboarding start of the policy repository's workflow and returns the state.
+func (e *env) start(role string) (string, res) {
 	e.t.Helper()
 	tok := e.tok(map[string]any{
-		"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
-		"ref": "refs/heads/main", "event_name": "workflow_dispatch",
+		"repository_id": strconv.FormatInt(policyRepo, 10), "repository": "leniva-ab/identity-broker-policy",
+		"job_workflow_ref": wfOnboard, "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
 	}, nil)
 	body, _ := json.Marshal(map[string]any{"role": role})
 	r := e.do("POST", e.onb.URL+"/v1/apps/onboarding", map[string]string{"Authorization": "Bearer " + tok}, body)
+	if r.status != 200 {
+		return "", r
+	}
 	var u struct {
 		URL string `json:"url"`
 	}
-	if r.status != 200 || json.Unmarshal(r.raw, &u) != nil {
+	if err := json.Unmarshal(r.raw, &u); err != nil || u.URL == "" {
+		e.t.Fatalf("start body: %s", r.raw)
+	}
+	// The installer's URL is the agent's import page, with the state in its query.
+	if pu, err := url.Parse(u.URL); err == nil && pu.Query().Get("state") != "" {
+		return pu.Query().Get("state"), r
+	}
+	return u.URL[strings.LastIndex(u.URL, "/")+1:], r
+}
+
+// agentCallback is GitHub redirecting the admin's browser to the agent.
+func (e *env) agentCallback(code, state string) res {
+	e.t.Helper()
+	return e.do("GET", e.agent.URL+"/callback?code="+code+"&state="+state, nil, nil)
+}
+
+// agentCall posts to the broker's agent API with a token that carries sub.
+func (e *env) agentCall(sub, path string, body any) res {
+	e.t.Helper()
+	b, _ := json.Marshal(body)
+	tok := e.tok(map[string]any{"sub": sub, "repository_id": "1"}, nil)
+	return e.do("POST", e.onb.URL+path, map[string]string{"Authorization": "Bearer " + tok, "Content-Type": "application/json"}, b)
+}
+
+// startOnly starts an onboarding and returns its state, without visiting the page.
+func (e *env) startOnly(role string) (state string) {
+	e.t.Helper()
+	state, r := e.start(role)
+	if r.status != 200 {
 		e.t.Fatalf("start: %d %s", r.status, r.raw)
 	}
-	return u.URL[strings.LastIndex(u.URL, "/")+1:]
+	return state
 }
 
 type hook struct {

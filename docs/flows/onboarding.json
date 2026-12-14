@@ -1,15 +1,18 @@
 {
   "id": "onboarding",
   "name": "App onboarding",
-  "mode": "onboarding · imports only",
-  "goal": "Create the deps-approve App through GitHub's manifest flow and put its private key straight into KMS. No person or disk ever holds it.",
+  "mode": "onboarding · verifies, never imports",
+  "goal": "Create the deps-approve App through GitHub's manifest flow. The owner's onboarding agent puts its private key straight into the owner's KMS and the broker checks it. No person or disk ever holds it.",
   "gates": {
     "anchor": "Onboarding anchor",
     "key": "Role slot is empty",
+    "identity": "Agent identity registered",
     "nonce": "state nonce valid",
     "match": "App owner + permissions match",
-    "slot": "Slot still empty",
-    "wipe": "Key bytes zeroed"
+    "empty": "Slot still empty",
+    "wipe": "Key bytes zeroed",
+    "verify": "Key signs as the reported App",
+    "slot": "No App registered meanwhile"
   },
   "steps": [
     {
@@ -175,7 +178,7 @@
       "to": "store",
       "kind": "data",
       "label": "peek state",
-      "why": "The page only reads the state. It is consumed at the callback, so a reload does not burn it.",
+      "why": "The page only reads the state. The agent consumes it when it claims it, so a reload does not burn it.",
       "trace": "store.peek_state"
     },
     {
@@ -190,7 +193,7 @@
       "to": "admin",
       "kind": "data",
       "label": "auto-post manifest",
-      "why": "Posts apps/deps-approve.yaml from the bundle to GitHub's new-App page for the org or personal account, under a strict content security policy."
+      "why": "Posts apps/deps-approve.yaml from the bundle to GitHub's new-App page for the org or personal account, under a strict content security policy. The manifest's redirect_url is the owner's onboarding agent."
     },
     {
       "from": "admin",
@@ -201,24 +204,53 @@
     },
     {
       "from": "ghapi",
-      "to": "host",
+      "to": "agent",
       "kind": "data",
       "label": "redirect ?code&state",
-      "why": "Back to the broker callback."
+      "why": "GitHub redirects the admin's browser to the manifest's redirect_url, the owner's onboarding agent in the owner's own cloud. The broker never sees the code or the key."
     },
     {
-      "from": "host",
+      "from": "agent",
+      "to": "broker",
+      "kind": "cred",
+      "label": "claim (cloud identity)",
+      "why": "POST /v1/apps/onboarding/claim with the state and the agent's cloud identity token: a Google ID token on GCP, a presigned GetCallerIdentity on AWS. The onboarding service verifies it with the cloud, not with GitHub."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "peek state",
+      "why": "Reads the state without consuming it, so a caller that is not the agent cannot burn it.",
+      "trace": "store.peek_state"
+    },
+    {
+      "from": "store",
       "to": "broker",
       "kind": "data",
-      "label": "callback",
-      "why": "Onboarding service."
+      "label": "state",
+      "why": "Owner, role and slot."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "identity",
+      "result": "pass",
+      "why": "The caller is exactly the identity the owner registered in its bundle (onboarding_agent.identity). Otherwise 403 AGENT_IDENTITY_INVALID, audited, and the state stays usable.",
+      "guard": {
+        "threat": "Another identity claims or reports on an owner's state",
+        "control": "Agent identity from the owner's bundle, checked before the state is consumed",
+        "tests": [
+          "A-35"
+        ]
+      }
     },
     {
       "from": "broker",
       "to": "store",
       "kind": "data",
       "label": "consume state",
-      "why": "Atomically, before anything else.",
+      "why": "Atomically, once per state.",
       "trace": "store.consume_state"
     },
     {
@@ -226,17 +258,41 @@
       "to": "broker",
       "gate": "nonce",
       "result": "pass",
-      "why": "Known, unused, unexpired.",
+      "why": "Known, unused, unexpired. A second claim of the same state is refused.",
       "guard": {
-        "threat": "Forged or replayed callback",
-        "control": "Single-use state checked first",
+        "threat": "Forged or replayed state",
+        "control": "Single-use state, consumed at the claim",
         "tests": [
-          "A-12"
+          "A-12",
+          "A-36"
         ]
       }
     },
     {
       "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "claimed state (10 min)",
+      "why": "The consumed state is stored again under a claimed key, so the agent can report exactly one result for it.",
+      "trace": "store.put_state"
+    },
+    {
+      "from": "broker",
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: claimed",
+      "why": "Role and slot recorded.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "agent",
+      "kind": "data",
+      "label": "what to create",
+      "why": "Role, rotate flag, key slot, webhook secret name and the permissions and events the App must have. The installer's enterprise slug comes only for role installer."
+    },
+    {
+      "from": "agent",
       "to": "ghapi",
       "kind": "data",
       "label": "POST conversions",
@@ -245,10 +301,10 @@
     },
     {
       "from": "ghapi",
-      "to": "broker",
+      "to": "agent",
       "kind": "secret",
       "label": "App, private key, webhook secret",
-      "why": "Returned once.",
+      "why": "Returned once, to the agent only.",
       "guard": {
         "threat": "Key written to disk or logs",
         "control": "Memory only, never logged",
@@ -258,16 +314,142 @@
       }
     },
     {
-      "from": "broker",
-      "to": "broker",
+      "from": "agent",
+      "to": "agent",
       "gate": "match",
       "result": "pass",
-      "why": "The new App belongs to the anchor owner and has exactly the manifest's permissions and events.",
+      "why": "The new App belongs to the claimed owner and has exactly the claimed permissions and events. Otherwise the agent discards everything and reports MANIFEST_MISMATCH.",
       "guard": {
         "threat": "Leaked URL used to create an App in another account",
-        "control": "Owner and permissions checked before import",
+        "control": "Owner and permissions checked by the agent before import",
         "tests": [
-          "A-21"
+          "A-21",
+          "A-34"
+        ]
+      }
+    },
+    {
+      "from": "agent",
+      "to": "kms",
+      "kind": "data",
+      "label": "describe role slot",
+      "why": "The slot must still be empty.",
+      "trace": "kms.describe"
+    },
+    {
+      "from": "kms",
+      "to": "agent",
+      "kind": "data",
+      "label": "empty",
+      "why": "Ready for import."
+    },
+    {
+      "from": "agent",
+      "to": "agent",
+      "gate": "empty",
+      "result": "pass",
+      "why": "The slot is empty. Otherwise the agent imports nothing and reports IMPORT_FAILED."
+    },
+    {
+      "from": "agent",
+      "to": "secrets",
+      "kind": "secret",
+      "label": "store webhook secret",
+      "why": "deps-approve is a webhook role, so its webhook secret is stored for signature checks. It is written before the import: a failure leaves the slot empty and the onboarding retryable. Non-webhook roles drop it.",
+      "trace": "secrets.put"
+    },
+    {
+      "from": "agent",
+      "to": "kms",
+      "kind": "sealed",
+      "label": "import wrapped key",
+      "why": "The adapter fetches KMS's wrapping key, seals the PKCS#8 key with it and imports it. From now on the key signs but can never be read back.",
+      "guard": {
+        "threat": "Broker identity imports keys",
+        "control": "Only the agent's cloud identity holds import rights",
+        "tests": [
+          "A-22",
+          "A-38"
+        ]
+      },
+      "trace": "kms.import",
+      "proto": {
+        "gcp": "CreateImportJob RSA_OAEP_3072_SHA256_AES_256, then ImportCryptoKeyVersion, PKCS#8 DER",
+        "aws": "GetParametersForImport RSA_AES_KEY_WRAP_SHA_256, then ImportKeyMaterial, KEY_MATERIAL_DOES_NOT_EXPIRE"
+      }
+    },
+    {
+      "from": "agent",
+      "to": "agent",
+      "gate": "wipe",
+      "result": "pass",
+      "why": "Buffers that held the key and the webhook secret are overwritten; the client secret is dropped."
+    },
+    {
+      "from": "agent",
+      "to": "broker",
+      "kind": "cred",
+      "label": "result (App ID, client ID, slug)",
+      "why": "POST /v1/apps/onboarding/result with the state, the App and the outcome: imported, MANIFEST_MISMATCH, KEY_APP_MISMATCH or IMPORT_FAILED."
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "peek claimed state",
+      "why": "The result must name a state this identity's owner claimed.",
+      "trace": "store.peek_state"
+    },
+    {
+      "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "consume claimed state",
+      "why": "A claimed state accepts one result, whatever its outcome.",
+      "trace": "store.consume_state"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "data",
+      "label": "describe role slot",
+      "why": "On imported, the slot must now hold an enabled key.",
+      "trace": "kms.describe"
+    },
+    {
+      "from": "broker",
+      "to": "kms",
+      "kind": "sig",
+      "label": "sign App JWT",
+      "why": "A JWT signed with the new key version. The key never leaves KMS.",
+      "trace": "kms.sign"
+    },
+    {
+      "from": "broker",
+      "to": "ghapi",
+      "kind": "data",
+      "label": "GET /app",
+      "why": "One authenticated call with that JWT, no unauthenticated lookup.",
+      "trace": "ghapi.app_for_jwt"
+    },
+    {
+      "from": "ghapi",
+      "to": "broker",
+      "kind": "data",
+      "label": "the App",
+      "why": "ID, slug, client ID, owner, permissions and events."
+    },
+    {
+      "from": "broker",
+      "to": "broker",
+      "gate": "verify",
+      "result": "pass",
+      "why": "GitHub accepted the key for the reported App ID, and ID, slug and client ID match. For every role but installer the owner, permissions and events match the claim too. Otherwise KEY_APP_MISMATCH or MANIFEST_MISMATCH is audited and nothing is registered.",
+      "guard": {
+        "threat": "The agent reports an App whose key it did not import",
+        "control": "The broker verifies the key itself with GET /app",
+        "tests": [
+          "A-37"
         ]
       }
     },
@@ -276,23 +458,8 @@
       "to": "store",
       "kind": "data",
       "label": "reserve role slot",
-      "why": "Two callbacks can reach the same slot together. Only the one that reserves the slot goes on; the other gets 409 and writes nothing. The reservation is released when the callback ends.",
+      "why": "Two results can reach the same slot together. Only the one that reserves the slot goes on; the other gets 409 and writes nothing. The reservation is released when the result ends.",
       "trace": "store.reserve"
-    },
-    {
-      "from": "store",
-      "to": "broker",
-      "kind": "data",
-      "label": "reserved",
-      "why": "This callback holds the slot."
-    },
-    {
-      "from": "broker",
-      "to": "kms",
-      "kind": "data",
-      "label": "describe role slot again",
-      "why": "Two starts can both pass the first check; under the reservation the slot is read again before anything is written.",
-      "trace": "kms.describe"
     },
     {
       "from": "broker",
@@ -307,40 +474,13 @@
       "to": "broker",
       "gate": "slot",
       "result": "pass",
-      "why": "The slot is still empty and no App got registered meanwhile. Otherwise 409 ALREADY_ONBOARDED, nothing imported.",
+      "why": "No App got registered for the role meanwhile. Otherwise 409 ALREADY_ONBOARDED, nothing registered.",
       "guard": {
         "threat": "Two concurrent onboardings overwrite each other",
-        "control": "Slot and registration re-checked at callback",
+        "control": "Slot reserved and registration re-checked at the result",
         "tests": [
           "A-12"
         ]
-      }
-    },
-    {
-      "from": "broker",
-      "to": "secrets",
-      "kind": "secret",
-      "label": "store webhook secret",
-      "why": "deps-approve is a webhook role, so its webhook secret is stored for signature checks. It is written before the import: a failure leaves the slot empty and the onboarding retryable. Non-webhook roles drop it.",
-      "trace": "secrets.put"
-    },
-    {
-      "from": "broker",
-      "to": "kms",
-      "kind": "sealed",
-      "label": "import wrapped key",
-      "why": "The adapter fetches KMS's wrapping key, seals the PKCS#8 key with it and imports it. From now on the key signs but can never be read back.",
-      "guard": {
-        "threat": "Exchange identity imports, or onboarding identity signs",
-        "control": "Two cloud identities with different KMS rights",
-        "tests": [
-          "A-22"
-        ]
-      },
-      "trace": "kms.import",
-      "proto": {
-        "gcp": "CreateImportJob RSA_OAEP_3072_SHA256_AES_256, then ImportCryptoKeyVersion, PKCS#8 DER",
-        "aws": "GetParametersForImport RSA_AES_KEY_WRAP_SHA_256, then ImportKeyMaterial, KEY_MATERIAL_DOES_NOT_EXPIRE"
       }
     },
     {
@@ -353,25 +493,48 @@
     },
     {
       "from": "broker",
+      "to": "store",
+      "kind": "data",
+      "label": "read installer registration",
+      "why": "Looks for the owner's installer App (§8.1).",
+      "trace": "store.get_registration"
+    },
+    {
+      "from": "broker",
       "to": "logs",
       "kind": "data",
-      "label": "audit: onboarded",
-      "why": "Recorded.",
+      "label": "audit: install URL",
+      "why": "Without an installer the audit record lists the install URL and the repositories the policy targets. With one, the broker installs the App on exactly those repositories and audits that instead.",
       "trace": "audit.write"
     },
     {
       "from": "broker",
-      "to": "broker",
-      "gate": "wipe",
-      "result": "pass",
-      "why": "Buffers that held the key and the webhook secret are overwritten; the client secret is dropped."
+      "to": "logs",
+      "kind": "data",
+      "label": "audit: onboarded",
+      "why": "Recorded, last record of the flow.",
+      "trace": "audit.write"
+    },
+    {
+      "from": "broker",
+      "to": "agent",
+      "kind": "data",
+      "label": "install URL and repositories",
+      "why": "The answer to the result, for the done page. Empty when the broker installed the App."
+    },
+    {
+      "from": "agent",
+      "to": "admin",
+      "kind": "data",
+      "label": "done page",
+      "why": "Shows the outcome, the install URL and the repository list."
     },
     {
       "from": "admin",
       "to": "ghapi",
       "kind": "data",
       "label": "install on selected repos",
-      "why": "Never All repositories, never on the policy, org-config or deploy repositories."
+      "why": "Without an installer: never All repositories, never on the policy, org-config or deploy repositories."
     }
   ]
 }

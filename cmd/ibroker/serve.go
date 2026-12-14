@@ -78,13 +78,17 @@ func buildHandler(ctx context.Context, cfgPath string, stderr io.Writer) (http.H
 		Issuer: cfg.OIDCIssuer, Audience: cfg.Audience, JWKSURL: cfg.JWKSURL,
 		HTTPClient: app.HTTPClient(app.DefaultHTTPTimeout),
 	})
-	switch cfg.Cloud {
-	case "gcp":
-		ad.Agent = agentid.NewGCP(cfg.PublicURL)
-	case "aws":
-		ad.Agent = agentid.NewAWS(cfg.PublicURL, app.HTTPClient(app.DefaultHTTPTimeout))
-	case "local":
+	fakeID, err := app.FakeAgentIdentity()
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case cfg.Cloud == "local" || fakeID:
 		ad.Agent = agentid.NewFake(ad.Verifier)
+	case cfg.Cloud == "gcp":
+		ad.Agent = agentid.NewGCP(cfg.PublicURL)
+	case cfg.Cloud == "aws":
+		ad.Agent = agentid.NewAWS(cfg.PublicURL, app.HTTPClient(app.DefaultHTTPTimeout))
 	}
 	ad.Logger = oplog.New(stderr)
 	ad.SCM = scmgithub.New(cfg.GitHubAPI, app.HTTPClient(app.DefaultHTTPTimeout))

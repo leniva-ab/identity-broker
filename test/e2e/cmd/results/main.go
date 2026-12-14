@@ -157,12 +157,12 @@ func main() {
 	fmt.Printf("%d contract tests passed, results in %s\n", len(res), *outPath)
 }
 
-// expected lists every contract test the suite must report: A-01..A-33 without A-22 (real
-// end-to-end only), the main flows and every drill scene.
+// expected lists every contract test the suite must report: A-01..A-41 without A-22 (real
+// end-to-end only) and A-38 (an IaC test), the main flows and every drill scene.
 func expected() []string {
 	var ids []string
-	for i := 1; i <= 33; i++ {
-		if i != 22 {
+	for i := 1; i <= 41; i++ {
+		if i != 22 && i != 38 {
 			ids = append(ids, fmt.Sprintf("%s/A-%02d", repoName, i))
 		}
 	}

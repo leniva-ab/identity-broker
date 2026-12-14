@@ -854,6 +854,13 @@ func (s *Server) convert(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	c, ok := s.convs[code]
 	delete(s.convs, code) // codes are single-use
+	if _, known := s.apps[c.AppID]; ok && !known {
+		// The converted App exists on GitHub from now on, so GET /app describes it.
+		s.apps[c.AppID] = core.AppInfo{
+			ID: c.AppID, OwnerID: c.OwnerID, Slug: c.Slug, ClientID: c.ClientID, OwnerType: "Organization",
+			OwnerLogin: c.OwnerLogin, Permissions: c.Permissions, Events: c.Events,
+		}
+	}
 	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
