@@ -25,8 +25,8 @@ No App private key, PAT or cloud key exists in any repository, CI secret, workst
 - GL-1. Exchange a valid GitHub Actions OIDC token for an installation token when the owner's policy bundle allows it.
 - GL-2. Bind every token as tightly as GitHub allows to the calling job: owner ID, repository ID, protected ref, the reviewed workflow that runs the job, event, environment, runner type. Record commit SHA, run ID, attempt and actor.
 - GL-3. Scope every token to the fewest repositories and permissions the rule allows. Defaults: the caller's own repository and the rule's permissions.
-- GL-4. Create Apps through the manifest flow for organizations and personal accounts, importing each private key into KMS during the callback.
-- GL-5. Sign every App JWT inside KMS. The key never leaves KMS after import.
+- GL-4. Create Apps through the manifest flow for organizations and personal accounts. An onboarding agent in the owner's cloud converts the manifest code and imports each private key into the owner's KMS (§7); the broker never holds a key.
+- GL-5. Sign every App JWT inside KMS. The key never leaves KMS after import, and the broker can only sign with it.
 - GL-6. Run the same broker on GCP or AWS, one cloud per deployment, chosen explicitly.
 - GL-7. Manage the GitHub settings the broker relies on (rulesets, bypass lists, environments) as code that works with both Terraform and OpenTofu.
 - GL-8. Build and verify locally against emulators and fakes before any real deployment.
@@ -150,7 +150,7 @@ Rules may carry `expires_at`; an expired rule never matches. The owner is implie
 
 ```text
 identity-broker-policy/
-  owner.yaml               # owner_id, trusted workflow repositories (IDs), login for display only
+  owner.yaml               # owner_id, trusted workflow repositories (IDs), onboarding agent, custody, login for display only
   policies/<role>.yaml
   apps/<role>.yaml         # App manifest: permissions, public: false, webhooks off
   tests/<role>/*.yaml      # allow and deny cases per rule
@@ -166,7 +166,17 @@ trusted_workflow_repositories:
   - { id: 1000001, name: identity-broker-policy }
   - { id: 1000002, name: shared-workflows }
   - { id: 1000003, name: repo-templates }    # seed.yml only
+onboarding_agent:
+  url: https://agent.example.test            # https; http only for 127.0.0.1 or localhost
+  identity:                                  # exactly one
+    gcp_service_account: agent@project.iam.gserviceaccount.com
+    # aws_role_arn: arn:aws:iam::123456789012:role/ibroker-agent
+custody:                                     # where this owner's keys and webhook secrets live
+  gcp_key_ring: projects/P/locations/L/keyRings/R    # or aws_region and aws_account
+enterprise: example-enterprise               # optional; enables the installer role (§8.1)
 ```
+
+The agent URL, agent identity and custody location come only from the verified bundle, never from broker deployment config (§7). A bundle without `onboarding_agent` cannot start an onboarding.
 
 A rule's `job_workflow_ref` must name a repository in this list. The bundle build checks the name; at startup the broker resolves each name to its ID through the installation's repository list and refuses to start if an ID differs, so a rename or a new repository with an old name cannot become trusted. General workflows (release, PR policy, report, deploy) live in `shared-workflows`; broker-specific ones live in the policy repository; `seed.yml` lives in `repo-templates`.
 
@@ -216,23 +226,35 @@ The anchor is deployment config, not policy: owner ID, policy repository ID, onb
 
 1. An owner admin runs `onboard.yml` in the policy repository. It calls `POST /v1/apps/onboarding` with its OIDC token and the role.
 2. The broker, in onboarding mode, checks the anchor, checks the (owner, role) key exists and is empty (GCP: no enabled version; AWS: `PendingImport`), saves a single-use `state` (10 minutes) and returns a one-time URL. A registered role returns `409 ALREADY_ONBOARDED` unless `rotate: true`. A role name outside §6 and a `jti` over 256 bytes are refused before the replay store is touched.
-3. The admin opens the URL. The page posts the bundle's manifest to `https://github.com/organizations/<login>/settings/apps/new`, or `https://github.com/settings/apps/new` for a personal account.
-4. GitHub redirects to `/v1/apps/callback?code&state`. The broker consumes `state` atomically and calls `POST /app-manifests/{code}/conversions`.
-5. Before any import, it checks the response's `owner.id` equals the anchor owner and the App's permissions and events equal the manifest. On mismatch it discards everything and returns 400. This stops a leaked URL being used to import a key for someone else's App.
-6. It wraps the PEM with the KMS import key, imports it into the (owner, role) key, overwrites every buffer it controls, and drops the client secret. For webhook roles it stores the webhook secret in the cloud secret store (§7A); for other roles the manifest disables webhooks and the secret is dropped.
-7. It stores the registration (owner ID, role, App ID, client ID, key reference). If import fails after conversion, it records `IMPORT_FAILED`; the admin deletes that App and re-runs.
-8. The admin installs the App on selected repositories only, never on `identity-broker-policy`, `org-config` or `identity-broker-deploy` unless the role needs it.
+3. The admin opens the URL. The page posts the bundle's manifest to `https://github.com/organizations/<login>/settings/apps/new`, or `https://github.com/settings/apps/new` for a personal account. The manifest's `redirect_url` is the owner's agent URL from `owner.yaml` (§5.3).
+4. GitHub redirects the admin's browser to the onboarding agent: `<agent>/callback?code&state`. The agent runs in the owner's cloud (§10); the broker never sees the code or the key.
+5. The agent calls `POST /v1/apps/onboarding/claim` with its cloud identity token and `state` (§11.2). The broker checks that the identity is the one registered for the state's owner, consumes `state` atomically and answers with the expected permissions and events, role, `rotate` flag and target slot.
+6. The agent calls `POST /app-manifests/{code}/conversions` and checks the response's `owner.id`, permissions and events against the claim answer. On mismatch it discards everything and reports `MANIFEST_MISMATCH`. This stops a leaked URL being used to import a key for someone else's App.
+7. The agent wraps the PEM with the KMS import key, imports it into the (owner, role) slot, overwrites every buffer it controls, and drops the client secret. For webhook roles it adds a version to the slot's webhook secret (§7A); for other roles the manifest disables webhooks and the secret is dropped.
+8. The agent calls `POST /v1/apps/onboarding/result` with `state`, App ID, client ID, slug and `outcome` (`imported`, `MANIFEST_MISMATCH` or `IMPORT_FAILED`).
+9. On `imported` the broker verifies independently: `GET /apps/{slug}` matches the owner, permissions and events; a JWT signed with the new key version makes `GET /app` return the reported App ID. Only then does it store the registration (owner ID, role, App ID, client ID, key reference). On failure it audits `IMPORT_FAILED` or `KEY_APP_MISMATCH` and registers nothing; the admin deletes the App in the browser (SP-5) and the slot is reset (§7.2).
+10. Installation: with an installer (§8.1), the broker installs the App on exactly the repositories its rules target (listed in `policies/<role>.yaml`). Without one, the agent's done page and the audit record show the install URL and that repository list, and the admin installs the App on those repositories only, never on `identity-broker-policy`, `org-config` or `identity-broker-deploy` unless the role needs it.
+
+Same agent, one more path: the installer App is enterprise-owned and cannot be created through the manifest flow (SP-18). Its key is uploaded by the enterprise owner to the agent's import page (§7.1).
+
+### 7.2 Failure and recovery
+
+- The agent never disables or deletes what it imported; its IAM is import-only.
+- A refused or failed onboarding leaves the registration absent. The admin deletes the App in the browser and resets the slot with the OpenTofu module (`tofu apply -replace` of that slot key), then re-runs onboarding.
+- A lost result can be retried by the agent within the state's 10 minutes; a claimed state accepts one result. After that the slot is reset.
+- A refused onboarding leaves an unused webhook secret version, which the next onboarding of that slot supersedes.
 
 ### 7.1 Rotation
 
 GitHub allows up to 25 keys per App and no expiry, but new keys can only be generated in the web UI, which hands the key file to a person. Keys in KMS cannot be exported, so the realistic risks are misuse of the broker's cloud identity or a leak on GitHub's side, not key theft.
 
-- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key. The key is imported into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. The base slot's App is named `<login>-<role>` and the alternate slot's `<login>-<role>-2`, because GitHub App names are unique across all accounts (SP-17).
-- **Pending until promoted.** The rotation callback stores the new App as a pending registration under the role key `<role>@next` with status `pending`. The live registration is untouched, so exchanges and webhooks keep using the old App. The webhook router verifies deliveries of a pending App with its per-slot secret but only audits them as `pending`; it dispatches nothing.
+- **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key; the agent imports it into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. The base slot's App is named `<login>-<role>` and the alternate slot's `<login>-<role>-2`, because GitHub App names are unique across all accounts (SP-17).
+- **Pending until promoted.** The verified rotation result stores the new App as a pending registration under the role key `<role>@next` with status `pending`. The live registration is untouched, so exchanges and webhooks keep using the old App. The webhook router verifies deliveries of a pending App with its per-slot secret but only audits them as `pending`; it dispatches nothing.
 - **Promote.** After an admin installs the new App on the same repositories (one click; outside Enterprise Cloud no install API exists for org-owned Apps, §8.1), `POST /v1/apps/onboarding` with `{"role": "...", "promote": true}` (same anchor checks as a start; `rotate` and `promote` together are `BAD_REQUEST`) checks that the pending registration exists and that the pending App has an installation for the owner (listed with the pending App's own JWT). If either is missing it returns `400 BAD_REQUEST` with the matcher `pending` or `installation` in the audit record. Otherwise it makes the pending values the live registration (status `registered`), deletes the `@next` entry and audits the promotion. The old App's slot stays enabled until OpenTofu recreates it, so a second rotation is refused (`409`) until then. org-config moves ruleset bypass entries to the new App ID from the App registry; then the old App is deleted and its key scheduled for destruction.
 - **When:** on suspected compromise, when broker operators change, and yearly.
 - **Emergency first:** suspend the App installation in GitHub (immediate), then rotate.
 - **Same-App key rotation** (admin generates a key in the UI; a local tool wraps it with the KMS import key and deletes the file) is a documented last resort only, because a laptop briefly holds the key.
+- **Installer key (the one exception).** An enterprise-owned App cannot be created through the manifest flow (SP-18), so the enterprise owner creates the `installer` App by hand and generates its key in the web UI. The admin uploads the downloaded file to the onboarding agent's import page (`GET/POST /import`, HTTPS inside the owner's cloud). The agent imports it into `<owner_id>-installer`, the broker verifies it with `GET /app` as in §7 step 9, and the admin deletes the file and every other key of that App in the UI. Rotation of the installer repeats this.
 
 ## 7A. Dependency PRs from webhooks
 
@@ -266,13 +288,21 @@ Later: custom properties, OIDC subject template, enterprise-level settings.
 1. A reviewed PR adds one entry to the repository list in `org-config`: name, visibility, templates to apply.
 2. `apply` on `main` creates the repository with the `org-admin` token, plus its rulesets and settings. A second apply changes nothing.
 3. GitHub does not add a repository to the installation of the App that created it when that installation is on selected repositories (SP-14). So before seeding, the new repository is added to the `org-admin` installation and to the installation of every role whose rules target it:
-   - Enterprise Cloud: an enterprise-owned `installer` App, created by hand once by an enterprise owner and installed on the enterprise account, with the enterprise permission "Enterprise organization installations" (read and write). It calls `PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{installation_id}/repositories/add` and can also install role Apps on exactly their rule targets (`POST .../organizations/{org}/installations` with `repository_selection: selected`), which replaces the install click of §7. It is the most powerful credential of the system: its own role with its key in KMS, minted only by org-config apply on protected `main` in the approval-gated environment, and only for repositories and Apps the bundle lists.
+   - Enterprise Cloud: the `installer` role (below) calls `PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{installation_id}/repositories/add` for the `org-admin` installation and every role installation whose rules target the new repository.
    - Free and Team: no App can do it. An owner admin adds the repository in the installation settings, or with their own session through `PUT /user/installations/{installation_id}/repositories/{repository_id}`, and then reruns the seed job.
 4. The next job of the same apply workflow calls `leniva-ab/repo-templates/.github/workflows/seed.yml@main` (so the renderer and the templates change together). It renders the chosen templates (languages, quality profiles, editor and agent files) into the new repository in one commit.
 5. Seed token: the `org-admin` App's seed rule. It matches `repository_id` of `org-config`, protected `main`, the approval-gated environment and `job_workflow_ref` of `repo-templates`'s `seed.yml` at `refs/heads/main`; its target kind is `empty-repository`. At mint the broker resolves the requested name through the `org-admin` installation's repository list and checks the repository has no commits (the commits API answers 409 for an empty repository). The token has only `contents: write` and `workflows: write` on that one repository.
 6. Why no separate `seed` App: `org-admin` already holds `administration: write` on every repository it manages, so a seed rule on it adds no reach; a separate App would be one more installation that step 3 must extend for each new repository.
 
 After migration `aydabd/github-bootstrap` is archived read-only and its leftover `bootstrap-e2e-*` repositories are deleted (separate spec).
+
+### 8.2 Installer role (Enterprise Cloud only)
+
+- An enterprise-owned App with the enterprise permission "Enterprise organization installations" (read and write), installed on the enterprise account. Created by hand by an enterprise owner (SP-18); its key goes through the agent's import page into the owner's slot `<owner_id>-installer` (§7.1). The owner registration carries the enterprise slug (`enterprise` in `owner.yaml`). One org per enterprise is assumed in v1.
+- Uses: (a) after registration or promote, install the role App with `POST /enterprises/{enterprise}/apps/organizations/{org}/installations` and `repository_selection: selected` on the repositories its rules target, which replaces the install click of §7; (b) org-config apply adds a new repository to the installations whose rules target it before seeding (§8.1 step 3).
+- Install targets per role: the repository IDs listed in its rules' targets, plus the `repository_id` matchers of `same-repository` rules. Rules with `owner-repositories` get every repository in the `org-config` list except the control repositories (§8). `empty-repository` rules are served at seed time (§8.1 step 3). A role whose targets resolve to no repository gets no install call and the audit record `installer: no targets`.
+- It is the most powerful credential of the system: its own role in the bundle, minted only by org-config apply on protected `main` in the approval-gated environment, and used inside the broker for (a); never handed to workflows for anything else.
+- Owners without an enterprise (Free, Team, personal accounts) have no install API: the install URL and repository list are shown instead (§7 step 10). Nothing else differs.
 
 ## 9. Protected deployments
 
@@ -296,8 +326,13 @@ The broker never treats a missing capability as a pass: write roles deny when th
 
 ## 10. Deployment, opt-in, idempotency
 
-- One deployment per trust domain on one cloud; `cloud` must be set. One binary, `ibroker serve` with `IBROKER_MODE=exchange|onboarding`, run as two services with separate cloud identities: exchange (token exchange and webhooks) can only sign and read webhook secrets; onboarding can only import and describe keys and write webhook secrets.
-- One KMS key per (owner, role), named `<owner_id>-<role>`, created by OpenTofu from deployment config and `roles.json`. Each key's policy names only those two identities.
+- One deployment per trust domain on one cloud; `cloud` must be set. One binary, `ibroker serve` with `IBROKER_MODE=exchange|onboarding|onboarding-agent`, three modes with separate cloud identities:
+  - `exchange` (token exchange and webhooks): signs, and reads webhook secrets at runtime (cached briefly, never persisted).
+  - `onboarding` (start, claim, result, promote): describes keys (slot state checks) and, for the result check, signs. It cannot import or write secrets.
+  - `onboarding-agent`: runs in the owner's cloud, one owner per agent, with no GitHub credentials and no bundle; its config is owner ID, broker URL, slot references and secret-store location. Its identity can import into that owner's slot keys only and add a version to the per-slot webhook secrets. Nothing else.
+- The agent is on-demand. The OpenTofu module variable `onboarding_agent` (default `false`) creates it and its IAM, or removes both; it exists only during an onboarding or rotation. Hosting: Cloud Run, or Lambda with a function URL, or a container (Helm chart, `docker run`). Only the admin's browser must reach it, so an internal load balancer, VPN or `kubectl port-forward` is enough; the module also offers a public HTTPS URL for the simple case.
+- The agent proves its identity to the broker with a cloud token: on GCP a Google-signed ID token with the broker URL as audience (the broker checks issuer and the registered service account email); on AWS a presigned `sts:GetCallerIdentity` request (the broker runs it and checks the registered role ARN); locally the fake issuer (SP-19).
+- One KMS key per (owner, role) slot, named `<owner_id>-<role>`, created by OpenTofu from deployment config and `roles.json`. Each key's policy names only the broker's signing identity, the broker's describe identity and the agent identity.
 - Deployment config lives in `identity-broker-deploy`, protected like the policy repository (§10.1). Its deploy job runs on `main` in an approval-gated environment.
 - Everything is opt-in: a role works for an owner only when its key exists, its manifest and rules are in that owner's bundle, its App is registered, and it is not in `disabled_roles`.
 
@@ -306,7 +341,8 @@ The broker never treats a missing capability as a pass: write roles deny when th
 | `tofu apply` / `terraform apply` | Second apply plans zero changes |
 | Onboarding a registered role | `409 ALREADY_ONBOARDED` unless `rotate: true` |
 | Promoting with nothing pending | `400 BAD_REQUEST` |
-| Callback with a consumed `state` | 400, no conversion, no import |
+| Claim with a consumed `state` | 400, no import |
+| Result posted twice for one `state` | Second refused, registration unchanged |
 | Token exchange | Single use per `jti` and role; the action fetches a fresh OIDC token to retry |
 | Webhook delivery | Deduplicated by `X-GitHub-Delivery`; approving an approved PR or enabling auto-merge twice is harmless |
 | Revoke | `DELETE` on an expired or revoked token is ignored by the action |
@@ -346,7 +382,14 @@ Every broker error carries `reason` and `audit_id`, never internal detail. Platf
 
 ### 11.2 Endpoints
 
-Exchange mode: `POST /v1/tokens`, `POST /v1/webhooks/github`, `GET /healthz`. Onboarding mode: `POST /v1/apps/onboarding` (start, rotate or promote), `GET /v1/apps/onboarding/{state}`, `GET /v1/apps/callback`, `GET /healthz`. Combined mode (`mode: combined`, only with `cloud: local`) serves both route sets from one process and one set of adapters, for a broker on a laptop (§17.4). `/healthz` returns version and bundle hashes. Nothing else.
+Exchange mode: `POST /v1/tokens`, `POST /v1/webhooks/github`, `GET /healthz`. Onboarding mode: `POST /v1/apps/onboarding` (start, rotate or promote), `GET /v1/apps/onboarding/{state}`, `POST /v1/apps/onboarding/claim`, `POST /v1/apps/onboarding/result`, `GET /healthz`. Onboarding agent mode: `GET /callback`, `GET /import`, `POST /import`, `GET /healthz`. Claim and result carry the agent's cloud identity token as `Authorization: Bearer <token>` (§10) and use these bodies:
+
+| Call | Body | Response |
+|---|---|---|
+| `POST /v1/apps/onboarding/claim` | `{"state": "..."}` | `{"owner_id", "owner_login", "role", "rotate", "key_ref", "secret_name", "permissions", "events"}` |
+| `POST /v1/apps/onboarding/result` | `{"state", "app_id", "client_id", "slug", "outcome"}` | `{"status"}` |
+
+`outcome` is `imported`, `MANIFEST_MISMATCH` or `IMPORT_FAILED`. An identity not registered for the state's owner gets `AGENT_IDENTITY_INVALID` and the state is not consumed. Combined mode (`mode: combined`, only with `cloud: local`) serves both route sets from one process and one set of adapters, for a broker on a laptop (§17.4). `/healthz` returns version and bundle hashes. Nothing else.
 
 ### 11.3 Consumer action
 
@@ -393,7 +436,7 @@ Pin exact versions and checksums at implementation time.
 | `IdentityVerifier` | Verify a workload OIDC token, normalize claims | GitHub Actions |
 | `SCMProvider` | Manifest conversion, installation and repository lookup, mint, webhook verification, PR review and auto-merge, deployment protection answers | GitHub |
 | `SecretStore` | Read and write webhook secrets | Secret Manager, Secrets Manager, memory |
-| `KeyCustody` | Import, sign digest, describe | Cloud KMS, AWS KMS, fake |
+| `KeyCustody` | Sign digest, describe in the broker; import in the agent only | Cloud KMS, AWS KMS, fake |
 | `StateStore` | Nonces, `jti`, App registrations | Firestore, DynamoDB, memory |
 | `AuditLog` | Write one structured audit record; error if not accepted | Cloud Logging, CloudWatch, memory |
 
@@ -450,7 +493,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-09 | Renamed repository with a different ID | 403 |
 | A-10 | `pull_request_target` against a rule that does not list it | 403 |
 | A-11 | KMS, store or GitHub unavailable | 503, no token |
-| A-12 | Callback with missing, reused or expired `state` | 400, no import |
+| A-12 | Claim with missing, reused or expired `state` | 400, no import |
 | A-13 | No key, installation token or OIDC token in logs, errors, store or audit | Zero matches |
 | A-14 | Minted token has exactly the resolved repository IDs and permissions | Fake GitHub asserts the request |
 | A-15 | Action post step revokes; second revoke harmless | Pass |
@@ -459,8 +502,8 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-18 | Audit write fails after mint | Token revoked, 503 `AUDIT_UNAVAILABLE` |
 | A-19 | Bundle hash differs from pin, or a rule exceeds its manifest | Broker refuses to start |
 | A-20 | Role in `disabled_roles` | 400 `ROLE_DISABLED` |
-| A-21 | Conversion returns an App of another owner or with other permissions | 400 `ONBOARDING_MISMATCH`, no import |
-| A-22 | Exchange identity tries to import; onboarding identity tries to sign | Denied by KMS (real end-to-end) |
+| A-21 | Conversion returns an App of another owner or with other permissions | Agent discards, reports `MANIFEST_MISMATCH`, no import |
+| A-22 | Exchange identity tries to import; broker onboarding identity tries to import; agent identity tries to sign | Denied by KMS (real end-to-end) |
 | A-23 | Webhook with a bad or missing signature | 401, no action |
 | A-24 | Same `X-GitHub-Delivery` twice | Second ignored |
 | A-25 | Payload claims Dependabot, API says another author; or a major bump; or non-manifest files changed; or head moved since the event | No approval, no auto-merge, audit record |
@@ -472,6 +515,13 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-31 | Rule's `job_workflow_ref` points into a repository not in `trusted_workflow_repositories` | Bundle refused at build and at broker start |
 | A-32 | `governance` token requested from a workflow other than `pr-policy.yml` at `refs/heads/main`, or for another repository | 403 `NO_MATCHING_RULE` (other workflow) or 403 `SCOPE_EXCEEDS_POLICY` (other repository) |
 | A-33 | Seed-rule token requested for a repository that already has commits, or from a workflow other than `repo-templates`'s `seed.yml` | 403 |
+| A-34 | Agent converts a code for an App of another owner | Agent refuses, nothing imported, `MANIFEST_MISMATCH` |
+| A-35 | Claim or result from an identity not registered for the state's owner | 403 `AGENT_IDENTITY_INVALID`, state not consumed |
+| A-36 | Claim with a reused `state` | Refused, no import |
+| A-37 | Result whose key does not belong to the reported App (`GET /app` mismatch) | Refused, audited `KEY_APP_MISMATCH`, registration absent |
+| A-38 | The broker's cloud identities hold no import permission | IaC test passes |
+| A-39 | With an installer, a new registration | Installation on exactly the rule targets |
+| A-40 | Without an installer, a new registration | Done page and audit list the install URL and the repositories |
 
 ### 17.3 Spikes (M0)
 
@@ -494,8 +544,10 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | SP-15 | A repository writer cannot create a GitHub-verified commit authored or committed as the Dependabot or Renovate bot, or as `web-flow`, on the bot branch. Until this is confirmed, `deps-approve` is not enabled on real repositories |
 | SP-16 | The rules/branches and branches endpoints work with `metadata: read` for Apps; whether the requesting Actions deploy job creates a waiting check run on the deployed SHA; the deployment ref format for Actions tag deployments |
 | SP-17 | The manifest flow accepts the names `<login>-<role>` and `<login>-<role>-2`, and two Apps of one owner coexist during a rotation |
+| SP-18 | Can an enterprise-owned App be created through the manifest flow? Answered 2026-12-14 by the owner: no. The enterprise owner creates it by hand and uploads its key to the agent's import page (§7.1) |
+| SP-19 | GCP and AWS accept the agent's cloud identity token as described in §10 (ID token audience; presigned `GetCallerIdentity`) |
 
-Results of SP-4 to SP-17 (real GitHub, 2026-12-14) are in `test/spikes/SP-*.md`. Fourteen pass. What they changed here:
+Results of SP-4 to SP-17 (real GitHub, 2026-12-14; SP-18 answered by the owner, SP-19 open until the cloud phase) are in `test/spikes/SP-*.md`. Fourteen pass. What they changed here:
 
 - SP-5 fails: `DELETE /app` answers 404, so GitHub has no API to delete an App. Every App deletion in §7 and §7.1 is a browser step by an admin.
 - SP-14 fails: the new repository is not added to the creating App's installation, so §8.1 step 3 adds it before seeding.
@@ -516,12 +568,12 @@ v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-
 
 | Milestone | Content | Exit |
 |---|---|---|
-| M0 | Spikes SP-1..SP-17 | Answers recorded here |
+| M0 | Spikes SP-1..SP-19 | Answers recorded here |
 | M1 | Domain, OIDC verifier, policy engine with tests and `explain`, fakes | Unit tests; A-01..A-10, A-16, A-17, A-20 in process |
 | M2 | GitHub SCM adapter on the fake | A-14, A-18 |
 | M3 | GCP adapters, Cloud Run | Contract tests on emulators |
 | M4 | AWS adapters, Lambda | Same contract tests |
-| M5 | Onboarding mode and KMS import | A-12, A-13, A-21 locally |
+| M5 | Onboarding mode, onboarding agent and KMS import | A-12, A-13, A-21, A-34..A-37 locally |
 | M6 | Policy repository template, bundle build and attestation, deploy verification | A-19; policy tests in CI |
 | M7 | Webhooks: dependency PRs, deployment gate, guardrail events | A-23..A-30 on the fake GitHub |
 | M8 | Local end-to-end, flow files, trace check, player on Pages | A-01..A-33 locally except A-22 |
@@ -542,7 +594,7 @@ v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-
 ## 20. Decided open items (2026-12-05)
 
 1. `seed.yml` lives in `repo-templates` (§8.1).
-2. Seeding is a rule of `org-admin` with target kind `empty-repository`, checked at mint (§8.1). SP-14 failed (2026-12-14): the new repository is added to the installations first, by the `installer` App on Enterprise Cloud or by an owner admin on Free and Team (§8.1 step 3).
+2. Seeding is a rule of `org-admin` with target kind `empty-repository`, checked at mint (§8.1). SP-14 failed (2026-12-14): the new repository is added to the installations first, by the `installer` role (§8.2) on Enterprise Cloud or by an owner admin on Free and Team (§8.1 step 3).
 3. Cloud accounts are an operator choice outside the broker design. Phase 3 needs one GCP dev project with billing and a budget (§17.4). Preferred: a Leniva AB GCP organization through Cloud Identity on a company domain; fallback: the owner's personal account. Phases 1 and 2 need no cloud account.
 
 No open decisions remain.

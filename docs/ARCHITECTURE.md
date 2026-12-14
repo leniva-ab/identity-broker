@@ -18,7 +18,7 @@ See [SPEC.md](SPEC.md) for requirements and [SECURITY.md](SECURITY.md) for threa
 | Caller authentication | Broker verifies the GitHub OIDC token itself | Cloud IAM plus a second token: unproven binding |
 | Policy delivery | One attested bundle per owner, pinned at deploy | Live read via a Control App: extra App, unsigned runtime input |
 | Topology | One deployment per trust domain, one cloud, owners in deploy config | Both clouds live: dual import, shared state |
-| Isolation | One binary, two modes, two cloud identities: exchange signs, onboarding imports | One identity: an onboarding bug could sign |
+| Isolation | One binary, three modes, separate cloud identities: exchange signs, onboarding describes, the agent in the owner's cloud imports (SPEC §10) | One identity: an onboarding bug could sign or import |
 | Keys | One KMS key per (owner, role) | Per role: breaks with a second owner |
 | Dependency automation | Broker acts on `pull_request` webhooks: approve as `deps-approve`, enable auto-merge as `deps-merge` | Scheduled workflow: delay and wasted Actions minutes. Event workflow in each repository: needs Dependabot OIDC and costs minutes |
 | Deployment gate | Broker as custom deployment protection rule, plus environment reviewers, cloud OIDC trust and attested artifacts | Any single layer alone |
@@ -69,7 +69,7 @@ flowchart LR
   O -- OIDC: org-admin --> X
   GHW[GitHub webhooks: PRs, deployments, rulesets] -- signed events --> X
   X -- sign --> K
-  N -- import --> K
+  N -- describe --> K
   X --> S
   N --> S
   X --> L
@@ -81,7 +81,7 @@ flowchart LR
 | Part | GCP | AWS |
 |---|---|---|
 | Host | Two Cloud Run services (exchange, onboarding), public ingress, max instances capped | Two Lambdas (arm64) behind API Gateway HTTP API with throttling |
-| Keys | Cloud KMS key ring for the broker; key `<owner_id>-<role>`; exchange SA `signerVerifier` per key, plus `cloudkms.cryptoKeyVersions.list` and `.get` on its keys (a custom role, or `roles/cloudkms.viewer` per key; to confirm in SP-1); onboarding SA `importer` (per key if SP-1 allows, else key ring plus an alert on every import) | AWS KMS key `<owner_id>-<role>`, origin `EXTERNAL`; key policy: `kms:Sign`, `kms:GetPublicKey` for exchange; `GetParametersForImport`, `ImportKeyMaterial`, `DescribeKey` for onboarding |
+| Keys | Cloud KMS key ring for the broker; key `<owner_id>-<role>`; exchange SA `signerVerifier` per key, plus `cloudkms.cryptoKeyVersions.list` and `.get` on its keys (a custom role, or `roles/cloudkms.viewer` per key; to confirm in SP-1); onboarding SA describe only; the agent's SA `importer` (per key if SP-1 allows, else key ring plus an alert on every import) | AWS KMS key `<owner_id>-<role>`, origin `EXTERNAL`; key policy: `kms:Sign`, `kms:GetPublicKey` for exchange; `DescribeKey` for onboarding; `GetParametersForImport`, `ImportKeyMaterial` for the agent |
 | State | Firestore Native | DynamoDB on-demand |
 | Webhook secrets | Secret Manager; exchange SA reads, onboarding SA writes. OpenTofu pre-creates both `<owner>-<role>-webhook` and `<owner>-<role>-next-webhook` secrets, so onboarding needs only `secretVersionAdder` | Secrets Manager; same split |
 | Audit | Cloud Logging sink to a bucket with retention lock | CloudWatch Logs export to S3 with Object Lock |

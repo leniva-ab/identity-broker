@@ -11,11 +11,11 @@ A design and test plan, not a claim that every threat is removed.
 
 ## Credential model
 
-- **App private keys** exist outside KMS only in onboarding memory between the conversion response and the import. Buffers the broker controls are overwritten; Go may still hold immutable string copies from JSON decoding. The window is kept short; this is a recorded residual risk.
+- **App private keys** exist outside KMS only in the memory of the owner's onboarding agent between the conversion response and the import (SPEC §7); the broker never holds one. The one exception is the installer App's key, which a person downloads and uploads to the agent (SPEC §7.1). Buffers the agent controls are overwritten; Go may still hold immutable string copies from JSON decoding. The window is kept short; this is a recorded residual risk.
 - **Installation tokens** are bearer tokens, at most one hour, revoked by the action at job end. Audit stores only a SHA-256 hash.
 - **OIDC tokens** are never stored or logged; only `jti` is stored.
 - **Manifest client secrets** are discarded. **Webhook secrets** are discarded too, except for webhook roles (`deps-approve`, `deploy-gate`, `org-admin`), whose secrets are the one secret stored at rest: Secret Manager or Secrets Manager, readable only by the exchange identity. A leaked webhook secret lets an attacker send fake events, but the broker re-reads every fact through the API, so a fake event can only trigger a re-check.
-- **Cloud credentials:** platform identities only. Exchange can only sign; onboarding can only import and describe.
+- **Cloud credentials:** platform identities only. Exchange can only sign; the broker's onboarding identity can only describe; import belongs to the agent identity alone (SPEC §10).
 - **Policy** arrives only as attested bundles pinned at deploy.
 
 ## Roots of trust
@@ -47,8 +47,8 @@ Repository writers of target repositories are inside the threat model: they can 
 | TH-08 | Rename takes over a name | Rules and targets use IDs; the owner is fixed by bundle; names resolved through the installation | A-09 |
 | TH-09 | Scope escalation | Requested ≤ rule ≤ manifest; explicit IDs and permissions in mint | A-07, A-08, A-14 |
 | TH-10 | Cross-owner use | Same-owner check; key and App per (owner, role) | A-17 |
-| TH-11 | Leaked onboarding URL used for another App | Conversion owner and permissions must equal the anchor and manifest before import | A-21 |
-| TH-12 | Key leak during onboarding | Anchor, single-use state, direct import, best-effort wipe of buffers it owns (Go strings and `big.Int` copies cannot be wiped), no key bytes in logs | A-12, A-13 |
+| TH-11 | Leaked onboarding URL used for another App | The agent checks conversion owner and permissions against the claim before import | A-21 |
+| TH-12 | Key leak during onboarding | Anchor, single-use state, agent identity check, import in the owner's cloud, best-effort wipe of buffers it owns (Go strings and `big.Int` copies cannot be wiped), no key bytes in logs | A-12, A-13 |
 | TH-13 | Fail open | Every unavailable dependency returns 503; failed audit revokes the token | A-11, A-18 |
 | TH-14 | Self-approval of broker-authored PRs | The broker never approves PRs authored by any role App; only Dependabot or Renovate authors (bot user ID via API, commits GitHub-verified); `pr-author` PRs need a human | A-30 |
 | TH-15 | Stolen installation token | One repository default, minimal permissions, ≤ 1 h, revoked at job end, rulesets allow privileged changes only for the right App | A-15, SP-6 |
