@@ -479,7 +479,7 @@
         "threat": "Two concurrent onboardings overwrite each other",
         "control": "Slot reserved and registration re-checked at the result (TestConcurrentResultsOneWinner in internal/onboarding)",
         "tests": [
-          "A-36"
+          "A-42"
         ]
       }
     },

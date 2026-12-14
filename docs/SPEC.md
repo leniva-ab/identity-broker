@@ -173,7 +173,7 @@ onboarding_agent:
     # aws_role_arn: arn:aws:iam::123456789012:role/ibroker-agent
 custody:                                     # where this owner's keys and webhook secrets live
   gcp_key_ring: projects/P/locations/L/keyRings/R    # or aws_region and aws_account
-enterprise: example-enterprise               # optional; enables the installer role (§8.1)
+enterprise: example-enterprise               # optional; enables the installer role (§8.2)
 control_repository_ids: [2000001]            # optional; repositories owner-repositories installs never reach (§8.2); the policy repository always is one
 ```
 
@@ -212,7 +212,7 @@ Every rule has at least one allow and one deny case (claims plus request, expect
 | `governance` | Post the central PR-policy result as a check run | `checks: write`, `statuses: write`, `contents: read`, `pull_requests: read`; no bypass | `pr-policy.yml` from `shared-workflows` at `refs/heads/main`, event `pull_request`, same repository. Protected ref not required because PRs run on `refs/pull/*`; the central workflow's code decides the result |
 | `reporter` | Push `contract-results.json` to `platform-manifest` (§15.1) | `contents: write` on `platform-manifest` only | `report.yml` from `shared-workflows`, protected `main` of the reporting repository. A ruleset lets only this App write the `status` branch |
 | `deploy-gate` | Custom deployment protection rule; its App sends `deployment_protection_rule` webhooks | `deployments: write`, `actions: read`, `checks: read` | Inside the broker (§9). Approves branch deployments only; tag deployments are rejected in v1 |
-| `installer` | Installs role Apps on their policy targets and adds new repositories to installations (Enterprise Cloud only, §8.2) | Enterprise permissions "Enterprise organization installations" and "Enterprise organization installation repositories" (read and write) | org-config apply on protected `main` in the approval-gated environment. App created by hand by an enterprise owner (SP-18), no manifest |
+| `installer` | Installs role Apps on their policy targets and adds new seeded repositories to the `org-admin` installation (Enterprise Cloud only, §8.2) | Enterprise permissions "Enterprise organization installations" and "Enterprise organization installation repositories" (read and write) | org-config apply on protected `main` in the approval-gated environment. App created by hand by an enterprise owner (SP-18), no manifest |
 
 Webhook roles run inside the broker, so writers of a target repository cannot influence them, and they cost no Actions minutes. No role uses `schedule`.
 
@@ -234,8 +234,8 @@ The anchor is deployment config, not policy: owner ID, policy repository ID, onb
 6. The agent calls `POST /app-manifests/{code}/conversions` and checks the response's `owner.id`, permissions and events against the claim answer. On mismatch it discards everything and reports `MANIFEST_MISMATCH`. This stops a leaked URL being used to import a key for someone else's App.
 7. The agent wraps the PEM with the KMS import key, imports it into the (owner, role) slot, overwrites every buffer it controls, and drops the client secret. For webhook roles it adds a version to the slot's webhook secret (§7A); for other roles the manifest disables webhooks and the secret is dropped.
 8. The agent calls `POST /v1/apps/onboarding/result` with `state`, App ID, client ID, slug and `outcome` (`imported`, `MANIFEST_MISMATCH`, `KEY_APP_MISMATCH` or `IMPORT_FAILED`).
-9. On `imported` the broker verifies independently with one authenticated call: a JWT signed with the new key version calls `GET /app`, which must return the reported App ID, slug and client ID and, for every role but `installer`, the claimed owner, permissions and events. No unauthenticated lookup is used. Only then does it store the registration (owner ID, role, App ID, client ID, key reference). On failure it audits `IMPORT_FAILED` or `KEY_APP_MISMATCH` and registers nothing; the admin deletes the App in the browser (SP-5) and the slot is reset (§7.2).
-10. Installation: with an installer (§8.1), the broker installs the App on exactly the repositories its rules target (listed in `policies/<role>.yaml`). Without one, the agent's done page and the audit record show the install URL and that repository list, and the admin installs the App on those repositories only, never on `identity-broker-policy`, `org-config` or `identity-broker-deploy` unless the role needs it.
+9. On `imported` the broker verifies independently with one authenticated call: a JWT signed with the new key version calls `GET /app`, which must return the reported App ID, slug and client ID and, the claimed owner, permissions and events, or for `installer` that the App is owned by the owner's enterprise (`owner.yaml` `enterprise`). No unauthenticated lookup is used. Only then does it store the registration (owner ID, role, App ID, client ID, key reference). On failure it audits `IMPORT_FAILED` or `KEY_APP_MISMATCH` and registers nothing; the admin deletes the App in the browser (SP-5) and the slot is reset (§7.2).
+10. Installation: with an installer (§8.2), the broker installs the App on exactly the repositories its rules target (listed in `policies/<role>.yaml`). Without one, the agent's done page and the audit record show the install URL and that repository list, and the admin installs the App on those repositories only, never on `identity-broker-policy`, `org-config` or `identity-broker-deploy` unless the role needs it.
 
 Same agent, one more path: the installer App is enterprise-owned and cannot be created through the manifest flow (SP-18). Its key is uploaded by the enterprise owner to the agent's import page (§7.1).
 
@@ -252,7 +252,7 @@ GitHub allows up to 25 keys per App and no expiry, but new keys can only be gene
 
 - **Default: rotate the App.** Onboarding with `rotate: true` creates a new App through the manifest flow, so no person ever holds a key; the agent imports it into the alternate slot of the (owner, role) pair (`<owner_id>-<role>` and `<owner_id>-<role>-next`, alternating on each rotation); OpenTofu pre-creates both slots and recreates the emptied one after the old App is deleted (imported AWS keys cannot take new material). Webhook secrets are kept per slot (`<key ref>-webhook`), so a rotation never overwrites the live secret. The base slot's App is named `<login>-<role>` and the alternate slot's `<login>-<role>-2`, because GitHub App names are unique across all accounts (SP-17).
 - **Pending until promoted.** The verified rotation result stores the new App as a pending registration under the role key `<role>@next` with status `pending`. The live registration is untouched, so exchanges and webhooks keep using the old App. The webhook router verifies deliveries of a pending App with its per-slot secret but only audits them as `pending`; it dispatches nothing.
-- **Promote.** After an admin installs the new App on the same repositories (one click; outside Enterprise Cloud no install API exists for org-owned Apps, §8.1), `POST /v1/apps/onboarding` with `{"role": "...", "promote": true}` (same anchor checks as a start; `rotate` and `promote` together are `BAD_REQUEST`) checks that the pending registration exists and that the pending App has an installation for the owner (listed with the pending App's own JWT). If either is missing it returns `400 BAD_REQUEST` with the matcher `pending` or `installation` in the audit record. Otherwise it makes the pending values the live registration (status `registered`), deletes the `@next` entry and audits the promotion. The old App's slot stays enabled until OpenTofu recreates it, so a second rotation is refused (`409`) until then. org-config moves ruleset bypass entries to the new App ID from the App registry; then the old App is deleted and its key scheduled for destruction.
+- **Promote.** After an admin installs the new App on the same repositories (one click; outside Enterprise Cloud no install API exists for org-owned Apps, §8.2), `POST /v1/apps/onboarding` with `{"role": "...", "promote": true}` (same anchor checks as a start; `rotate` and `promote` together are `BAD_REQUEST`) checks that the pending registration exists and that the pending App has an installation (listed with the pending App's own JWT: for the owner, or for `installer` on the owner's enterprise). If either is missing it returns `400 BAD_REQUEST` with the matcher `pending` or `installation` in the audit record. Otherwise it makes the pending values the live registration (status `registered`), deletes the `@next` entry and audits the promotion. The old App's slot stays enabled until OpenTofu recreates it, so a second rotation is refused (`409`) until then. org-config moves ruleset bypass entries to the new App ID from the App registry; then the old App is deleted and its key scheduled for destruction.
 - **When:** on suspected compromise, when broker operators change, and yearly.
 - **Emergency first:** suspend the App installation in GitHub (immediate), then rotate.
 - **Same-App key rotation** (admin generates a key in the UI; a local tool wraps it with the KMS import key and deletes the file) is a documented last resort only, because a laptop briefly holds the key.
@@ -289,8 +289,8 @@ Later: custom properties, OIDC subject template, enterprise-level settings.
 
 1. A reviewed PR adds one entry to the repository list in `org-config`: name, visibility, templates to apply.
 2. `apply` on `main` creates the repository with the `org-admin` token, plus its rulesets and settings. A second apply changes nothing.
-3. GitHub does not add a repository to the installation of the App that created it when that installation is on selected repositories (SP-14). So before seeding, the new repository is added to the `org-admin` installation and to the installation of every role whose rules target it:
-   - Enterprise Cloud: the `installer` role (below) calls `PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{installation_id}/repositories/add` for the `org-admin` installation and every role installation whose rules target the new repository.
+3. GitHub does not add a repository to the installation of the App that created it when that installation is on selected repositories (SP-14). So before seeding, the new repository is added to the `org-admin` installation. In v1 this covers only the `org-admin` installation and only the repositories the seed job handles (those with `templates`). Other roles' installations and repositories without templates are not added automatically (§21):
+   - Enterprise Cloud: the `installer` role (§8.2) calls `PATCH /enterprises/{enterprise}/apps/organizations/{org}/installations/{installation_id}/repositories/add` for the `org-admin` installation.
    - Free and Team: no App can do it. An owner admin adds the repository in the installation settings, or with their own session through `PUT /user/installations/{installation_id}/repositories/{repository_id}`, and then reruns the seed job.
 4. The next job of the same apply workflow calls `leniva-ab/repo-templates/.github/workflows/seed.yml@main` (so the renderer and the templates change together). It renders the chosen templates (languages, quality profiles, editor and agent files) into the new repository in one commit.
 5. Seed token: the `org-admin` App's seed rule. It matches `repository_id` of `org-config`, protected `main`, the approval-gated environment and `job_workflow_ref` of `repo-templates`'s `seed.yml` at `refs/heads/main`; its target kind is `empty-repository`. At mint the broker resolves the requested name through the `org-admin` installation's repository list and checks the repository has no commits (the commits API answers 409 for an empty repository). The token has only `contents: write` and `workflows: write` on that one repository.
@@ -300,8 +300,8 @@ After migration `aydabd/github-bootstrap` is archived read-only and its leftover
 
 ### 8.2 Installer role (Enterprise Cloud only)
 
-- An enterprise-owned App with the enterprise permission "Enterprise organization installations" (read and write), installed on the enterprise account. Created by hand by an enterprise owner (SP-18); its key goes through the agent's import page into the owner's slot `<owner_id>-installer` (§7.1). The owner registration carries the enterprise slug (`enterprise` in `owner.yaml`). One org per enterprise is assumed in v1.
-- Uses: (a) after registration or promote, install the role App with `POST /enterprises/{enterprise}/apps/organizations/{org}/installations` and `repository_selection: selected` on the repositories its rules target, which replaces the install click of §7; (b) org-config apply adds a new repository to the installations whose rules target it before seeding (§8.1 step 3).
+- An enterprise-owned App with the enterprise permissions "Enterprise organization installations" and "Enterprise organization installation repositories" (read and write), installed on the enterprise account. Created by hand by an enterprise owner (SP-18); its key goes through the agent's import page into the owner's slot `<owner_id>-installer` (§7.1). The owner registration carries the enterprise slug (`enterprise` in `owner.yaml`). One org per enterprise is assumed in v1.
+- Uses: (a) after registration or promote, install the role App with `POST /enterprises/{enterprise}/apps/organizations/{org}/installations` and `repository_selection: selected` on the repositories its rules target, which replaces the install click of §7; (b) org-config apply adds a new repository to the `org-admin` installation before seeding, for the repositories the seed job handles (§8.1 step 3); other roles' installations are not extended in v1 (§21).
 - Install targets per role: the repository IDs listed in its rules' targets, plus the `repository_id` matchers of `same-repository` rules. Rules with `owner-repositories` get every repository in the `org-config` list except the control repositories (§8). `empty-repository` rules are served at seed time (§8.1 step 3). A role whose targets resolve to no repository gets no install call and the audit record `installer: no targets`.
 - It is the most powerful credential of the system: its own role in the bundle, minted only by org-config apply on protected `main` in the approval-gated environment, and used inside the broker for (a); never handed to workflows for anything else.
 - Owners without an enterprise (Free, Team, personal accounts) have no install API: the install URL and repository list are shown instead (§7 step 10). Nothing else differs.
@@ -381,6 +381,8 @@ Every broker error carries `reason` and `audit_id`, never internal detail. Platf
 | 403 | `OWNER_NOT_TRUSTED`, `NO_MATCHING_RULE`, `SCOPE_EXCEEDS_POLICY`, `AGENT_IDENTITY_INVALID` |
 | 409 | `ALREADY_ONBOARDED` |
 | 503 | `KMS_UNAVAILABLE`, `SCM_UNAVAILABLE`, `STORE_UNAVAILABLE`, `AUDIT_UNAVAILABLE` |
+
+`IMPORT_FAILED` is never an HTTP error: it is the reason in the audit record of a result the agent reports as failed (§7 step 9).
 
 ### 11.2 Endpoints
 
@@ -525,6 +527,7 @@ Emulator and fake results never prove real IAM, KMS import or GitHub behavior. T
 | A-39 | With an installer, a new registration | Installation on exactly the rule targets |
 | A-40 | Without an installer, a new registration | Done page and audit list the install URL and the repositories |
 | A-41 | An installer key upload without a valid claimed state, or for an App not owned by the registered enterprise | Refused, nothing imported |
+| A-42 | Two results registering the same slot concurrently | One wins, the other 409 `ALREADY_ONBOARDED`; one registration |
 
 ### 17.3 Spikes (M0)
 
@@ -603,5 +606,7 @@ v1 proves GCP on real infrastructure; AWS is **emulator-verified** (SP-2 and SP-
 No open decisions remain.
 
 ## 21. Left to the builder
+
+Open for Phase 3 (needs a live org and a decision by the owner): the apply-ordering gap of §8.1 step 3. Rulesets for a new repository are created with an `org-admin` token that cannot reach the repository until it is added to the installation, and a new repository without `templates` is never added, nor are other roles' installations. Options: a two-phase apply, or adding every listed repository missing from the installation before apply.
 
 Package layout; JWT handling with the standard library or a library meeting the dependency bar; YAML library; Lambda HTTP shim; cache sizes and TTLs within the limits above.
