@@ -265,7 +265,7 @@ func (f *fx) setConv(c core.Conversion) string {
 
 // ref is the key reference the service resolves for role from the fixture's bundle.
 func (f *fx) ref(role string) string {
-	return config.KeyRefFor(&f.bundle.Owner, f.cfg.GCP.KeyRing, ownerID, role)
+	return config.KeyRefFor(&f.bundle.Owner, f.cfg.DeployKeyRing(), ownerID, role)
 }
 
 func (f *fx) emptySlot(role string) string {
@@ -1261,5 +1261,36 @@ func TestNoKeyMaterialInAuditOrErrors(t *testing.T) {
 	}
 	if len(f.au.Records()) == 0 {
 		t.Fatal("no audit records")
+	}
+}
+
+func TestRotationStoredBareNextRotatesToBase(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	f.bundle.Owner.Custody = &policy.Custody{GCPKeyRing: "projects/o/locations/l/keyRings/r"}
+	base := f.emptySlot("release")
+	bareNext := config.KeyRef(ownerID, "release") + "-next"
+	if base == config.KeyRef(ownerID, "release") {
+		t.Fatal("fixture must resolve an absolute reference")
+	}
+	_ = f.st.PutRegistration(ctx, core.Registration{OwnerID: ownerID, Role: "release", AppID: 800, KeyRef: bareNext, Status: "registered"})
+	state := f.mustStart("release", true)
+	st, ok, _ := f.st.PeekOnboardingState(ctx, state, f.now)
+	if !ok || st.KeyRef != base {
+		t.Fatalf("rotation target %q, want base %q", st.KeyRef, base)
+	}
+}
+
+func TestRotationRoleEndingInNextKeepsLiveKey(t *testing.T) {
+	ctx := context.Background()
+	f := newFx(t)
+	f.bundle.Manifests["x-next"] = f.bundle.Manifests["release"]
+	live := f.emptySlot("x-next")
+	f.kc.Create(live + "-next")
+	_ = f.st.PutRegistration(ctx, core.Registration{OwnerID: ownerID, Role: "x-next", AppID: 801, KeyRef: live, Status: "registered"})
+	state := f.mustStart("x-next", true)
+	st, ok, _ := f.st.PeekOnboardingState(ctx, state, f.now)
+	if !ok || st.KeyRef != live+"-next" {
+		t.Fatalf("rotation target %q, want %q", st.KeyRef, live+"-next")
 	}
 }

@@ -259,3 +259,14 @@ func TestKeyRefForDefault(t *testing.T) {
 		t.Errorf("rotation secret %q want %q", got, want)
 	}
 }
+
+func TestDeployKeyRingOnlyForGCP(t *testing.T) {
+	c := &Config{Cloud: "aws", GCP: GCPConfig{KeyRing: "projects/d/locations/l/keyRings/dep"}}
+	if got := KeyRefFor(nil, c.DeployKeyRing(), 42, "release"); got != "42-release" {
+		t.Errorf("aws with stray ring: %q", got)
+	}
+	c.Cloud = "gcp"
+	if got := c.DeployKeyRing(); got != c.GCP.KeyRing {
+		t.Errorf("gcp ring %q", got)
+	}
+}

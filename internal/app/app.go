@@ -74,7 +74,7 @@ func Build(cfg *config.Config, b Bundles, ad Adapters, version string) http.Hand
 			for _, o := range cfg.Owners {
 				bundle := b.ByOwner[o.OwnerID]
 				for role := range bundle.Manifests {
-					ref := config.KeyRefFor(&bundle.Owner, cfg.GCP.KeyRing, o.OwnerID, role)
+					ref := config.KeyRefFor(&bundle.Owner, cfg.DeployKeyRing(), o.OwnerID, role)
 					ad.Slots.Create(ref)
 					ad.Slots.Create(ref + "-next")
 				}

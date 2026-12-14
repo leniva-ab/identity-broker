@@ -247,6 +247,14 @@ func (c *Config) Owner(id int64) (OwnerConfig, bool) {
 // KeyRef names the KMS key of an (owner, role).
 func KeyRef(ownerID int64, role string) string { return fmt.Sprintf("%d-%s", ownerID, role) }
 
+// DeployKeyRing is the deployment's default GCP key ring, empty unless the cloud is gcp.
+func (c *Config) DeployKeyRing() string {
+	if c.Cloud == "gcp" {
+		return c.GCP.KeyRing
+	}
+	return ""
+}
+
 // KeyRefFor resolves the key reference of an (owner, role): the owner's custody location when
 // its bundle sets one, else deployDefault (the deployment's GCP key ring), else the bare name.
 func KeyRefFor(o *policy.Owner, deployDefault string, ownerID int64, role string) string {

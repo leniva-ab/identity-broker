@@ -114,7 +114,7 @@ func TestBadNames(t *testing.T) {
 }
 
 func TestSecretARNName(t *testing.T) {
-	arn := "arn:aws:secretsmanager:eu-north-1:123456789012:secret:42-release-webhook"
+	arn := "arn:aws:secretsmanager:us-east-1:123456789012:secret:42-release-webhook"
 	if err := checkName(arn); err != nil {
 		t.Fatal(err)
 	}
@@ -125,10 +125,27 @@ func TestSecretARNName(t *testing.T) {
 		t.Fatal("foreign ARN must be rejected")
 	}
 	s, calls := newStub(t, map[string][]reply{"PutSecretValue": {notFound}, "CreateSecret": {ok}})
+	s.WithAccount("123456789012")
 	if err := s.Put(context.Background(), arn, []byte("v")); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(*calls, ","); got != "PutSecretValue,CreateSecret" {
 		t.Fatalf("calls=%s", got)
+	}
+}
+
+func TestPutRefusesARNOutsideClientAccountOrRegion(t *testing.T) {
+	for name, arn := range map[string]string{
+		"other region":  "arn:aws:secretsmanager:eu-north-1:123456789012:secret:x-webhook",
+		"other account": "arn:aws:secretsmanager:us-east-1:999999999999:secret:x-webhook",
+	} {
+		s, calls := newStub(t, map[string][]reply{"PutSecretValue": {notFound}, "CreateSecret": {ok}})
+		s.WithAccount("123456789012")
+		if err := s.Put(context.Background(), arn, []byte("v")); err == nil {
+			t.Errorf("%s: put must fail", name)
+		}
+		if len(*calls) != 0 {
+			t.Errorf("%s: no API call allowed, got %v", name, *calls)
+		}
 	}
 }

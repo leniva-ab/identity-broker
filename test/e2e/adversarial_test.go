@@ -183,7 +183,7 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 
 	t.Run("A-12", func(t *testing.T) {
 		e := newEnv(t, opts{skipOnboard: true})
-		ref := config.KeyRefFor(&e.bundle.Owner, e.cfg.GCP.KeyRing, ownerID, "deps-approve")
+		ref := config.KeyRefFor(&e.bundle.Owner, e.cfg.DeployKeyRing(), ownerID, "deps-approve")
 		noImport := func() {
 			t.Helper()
 			ks, _ := e.custody.Describe(context.Background(), ref)
@@ -412,7 +412,7 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 			e := newEnv(t, opts{skipOnboard: true})
 			e.rec.Reset()
 			e.wantDeny(e.onboard("deps-approve", mut), 400, "ONBOARDING_MISMATCH")
-			ks, _ := e.custody.Describe(context.Background(), config.KeyRefFor(&e.bundle.Owner, e.cfg.GCP.KeyRing, ownerID, "deps-approve"))
+			ks, _ := e.custody.Describe(context.Background(), config.KeyRefFor(&e.bundle.Owner, e.cfg.DeployKeyRing(), ownerID, "deps-approve"))
 			if ks != core.KeyEmpty {
 				t.Fatalf("%s: key imported", name)
 			}

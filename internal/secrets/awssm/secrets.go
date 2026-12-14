@@ -17,7 +17,8 @@ var nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
 // Store implements core.SecretStore. A name is the secret name; Put adds a version and Get
 // reads the AWSCURRENT one.
 type Store struct {
-	client *secretsmanager.Client
+	client  *secretsmanager.Client
+	account string // the client's own account; ARNs of another account are refused on create
 }
 
 var _ core.SecretStore = (*Store)(nil)
@@ -27,6 +28,25 @@ func New(cfg aws.Config) *Store { return NewWithClient(secretsmanager.NewFromCon
 
 // NewWithClient wraps an existing client.
 func NewWithClient(c *secretsmanager.Client) *Store { return &Store{client: c} }
+
+// WithAccount records the account the client's credentials belong to, so Put may create a
+// secret named by an ARN of that account.
+func (s *Store) WithAccount(id string) *Store { s.account = id; return s }
+
+// checkLocation refuses an ARN of another region or account: a create would otherwise land
+// in the broker's own account under the ARN's name part.
+func (s *Store) checkLocation(name string) error {
+	m := arnLocRe.FindStringSubmatch(name)
+	if m == nil {
+		return nil
+	}
+	if m[1] != s.client.Options().Region || m[2] != s.account {
+		return fmt.Errorf("secret %q is outside this client's region or account", name)
+	}
+	return nil
+}
+
+var arnLocRe = regexp.MustCompile(`^arn:aws:secretsmanager:([a-z0-9-]+):([0-9]{12}):secret:`)
 
 var arnRe = regexp.MustCompile(`^arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:([A-Za-z0-9_-]{1,255})$`)
 
@@ -67,6 +87,9 @@ func (s *Store) Get(ctx context.Context, name string) ([]byte, error) {
 
 func (s *Store) Put(ctx context.Context, name string, value []byte) error {
 	if err := checkName(name); err != nil {
+		return err
+	}
+	if err := s.checkLocation(name); err != nil {
 		return err
 	}
 	put := func() error {
