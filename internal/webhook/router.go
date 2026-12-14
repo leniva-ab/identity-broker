@@ -60,7 +60,10 @@ type Deps struct {
 }
 
 // Router verifies webhooks and dispatches them by the role of the App that received them.
-type Router struct{ d Deps }
+type Router struct {
+	d     Deps
+	cache secretCache
+}
 
 // New returns a Router.
 func New(d Deps) *Router {
@@ -209,11 +212,12 @@ func (rt *Router) verify(r *http.Request, body []byte) (reg core.Registration, s
 	if !found || (reg.Status != "registered" && reg.Status != "pending") {
 		return core.Registration{}, "registration", false
 	}
-	secret, err := rt.d.Secrets.Get(r.Context(), config.SecretNameForKey(reg.KeyRef))
+	name := config.SecretNameForKey(reg.KeyRef)
+	secret, cached, err := rt.secret(r.Context(), name, false)
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return core.Registration{}, "secret", true
 	}
-	if err != nil || len(secret) == 0 {
+	if err != nil {
 		return core.Registration{}, "secret", false
 	}
 	sig := r.Header.Get("X-Hub-Signature-256")
@@ -221,12 +225,26 @@ func (rt *Router) verify(r *http.Request, body []byte) (reg core.Registration, s
 	if !strings.HasPrefix(sig, signaturePrefix) || err != nil {
 		return core.Registration{}, "signature", false
 	}
-	mac := hmac.New(sha256.New, secret)
-	mac.Write(body)
-	if !hmac.Equal(got, mac.Sum(nil)) {
+	if !validMAC(secret, body, got) && cached {
+		// The secret may have rotated since it was cached: one fresh read per delivery.
+		secret, _, err = rt.secret(r.Context(), name, true)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return core.Registration{}, "secret", true
+		}
+		if err != nil {
+			return core.Registration{}, "secret", false
+		}
+	}
+	if !validMAC(secret, body, got) {
 		return core.Registration{}, "signature", false
 	}
 	return reg, "", false
+}
+
+func validMAC(secret, body, got []byte) bool {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	return hmac.Equal(got, mac.Sum(nil))
 }
 
 // reject answers with the error envelope of SPEC §11.1. The stage stays in the audit record.

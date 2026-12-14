@@ -108,9 +108,8 @@
       "from": "broker",
       "to": "secrets",
       "kind": "data",
-      "label": "read webhook secret",
-      "why": "For the signature check.",
-      "trace": "secrets.get"
+      "label": "webhook secret from cache",
+      "why": "Read less than 5 minutes ago, so no store call."
     },
     {
       "from": "broker",

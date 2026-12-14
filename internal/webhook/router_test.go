@@ -77,6 +77,9 @@ type fx struct {
 	afterFiles          func()
 	storeErr, secretErr error
 	secrets             *secretsmem.Secrets
+	// now is the router's clock when set; secretReads lists the names read from the secret store.
+	now         func() time.Time
+	secretReads []string
 	// workDeadline is the deadline of the context the delivery work ran under.
 	workDeadline    time.Time
 	workHasDeadline bool
@@ -115,6 +118,7 @@ type flakySecrets struct {
 }
 
 func (s flakySecrets) Get(ctx context.Context, name string) ([]byte, error) {
+	s.f.secretReads = append(s.f.secretReads, name)
 	if s.f.secretErr != nil {
 		return nil, s.f.secretErr
 	}
@@ -183,6 +187,12 @@ func newFxLogged(t *testing.T, logged bool) *fx {
 	f.rt = webhook.New(webhook.Deps{
 		Bundles: map[int64]*policy.Bundle{ownerID: b}, Config: f.cfg, Store: ctxStore{f.st, f}, Audit: f.au,
 		Secrets: flakySecrets{secrets, f}, SCM: hookSCM{scm, f}, Minter: f.svc, Logger: lg,
+		Now: func() time.Time {
+			if f.now != nil {
+				return f.now()
+			}
+			return time.Now()
+		},
 	})
 	return f
 }
