@@ -454,7 +454,7 @@ func sameSet(a, b []string) bool {
 func claimSubset(c core.Claims) map[string]any {
 	return map[string]any{
 		"repository": c.Repository, "repository_id": c.RepositoryID, "repository_owner_id": c.RepositoryOwnerID,
-		"ref": c.Ref, "sha": c.SHA, "run_id": c.RunID, "run_attempt": c.RunAttempt,
+		"ref": c.Ref, "ref_protected": c.RefProtected, "sha": c.SHA, "run_id": c.RunID, "run_attempt": c.RunAttempt,
 		"actor": c.Actor, "actor_id": c.ActorID, "job_workflow_ref": c.JobWorkflowRef,
 		"job_workflow_sha": c.JobWorkflowSHA, "event_name": c.EventName, "environment": c.Environment,
 		"runner_environment": c.RunnerEnvironment, "jti": c.JTI,

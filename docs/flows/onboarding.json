@@ -73,7 +73,7 @@
       "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow ref, the environment if set, and the actor_id when set, else a protected ref. Policy rules are not needed.",
       "guard": {
         "threat": "Any workflow or repository starts an onboarding",
-        "control": "Anchor on IDs, workflow and environment or actor_id in deployment config",
+        "control": "Anchor on IDs, workflow and environment in deployment config, plus the owner admin's actor_id when set, else a protected ref",
         "tests": [
           "A-03",
           "A-20"

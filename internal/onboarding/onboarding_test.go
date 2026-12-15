@@ -512,6 +512,17 @@ func TestPromoteChecksAnchor(t *testing.T) {
 	}
 }
 
+func TestPromoteChecksAnchorActor(t *testing.T) {
+	f := newFx(t)
+	f.emptySlot("release")
+	f.cfg.Owners[0].Onboarding = config.Anchor{WorkflowRef: anchorWF, ActorID: 42}
+	f.build()
+	be := f.svc.Promote(context.Background(), f.iss.Sign(f.claims(func(c map[string]any) { c["actor_id"] = "43" })), "release")
+	if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Matcher != "anchor_actor" {
+		t.Fatalf("other actor: %+v", be)
+	}
+}
+
 func TestRotationAppNameDiffersPerSlot(t *testing.T) {
 	ctx := context.Background()
 	f := newFx(t)
