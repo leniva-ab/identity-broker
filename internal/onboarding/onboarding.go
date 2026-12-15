@@ -293,8 +293,8 @@ func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.Broke
 }
 
 // anchorMatches returns "" when the claims satisfy the owner's anchor, else the failed matcher.
-// The ref must also be protected or the actor must be the owner admin: the policy repo's main
-// cannot be protected on GitHub Free, so any writer could otherwise start an onboarding.
+// A configured actor_id is always enforced; without one the ref must be protected. The policy
+// repo's main cannot be protected on GitHub Free, so any writer could otherwise start an onboarding.
 func anchorMatches(oc config.OwnerConfig, c core.Claims) string {
 	a := oc.Onboarding
 	if c.RepositoryID != oc.PolicyRepositoryID || a.WorkflowRef == "" || c.JobWorkflowRef != a.WorkflowRef {
@@ -303,7 +303,11 @@ func anchorMatches(oc config.OwnerConfig, c core.Claims) string {
 	if a.Environment != "" && c.Environment != a.Environment {
 		return "anchor"
 	}
-	if !c.RefProtected && (a.ActorID == 0 || c.ActorID != a.ActorID) {
+	if a.ActorID != 0 {
+		if c.ActorID != a.ActorID {
+			return "anchor_actor"
+		}
+	} else if !c.RefProtected {
 		return "anchor_protection"
 	}
 	return ""

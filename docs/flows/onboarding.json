@@ -70,7 +70,7 @@
       "to": "broker",
       "gate": "anchor",
       "result": "pass",
-      "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow ref, the environment if set, and a protected ref or the actor_id of the owner admin. Policy rules are not needed.",
+      "why": "The owner is configured, the role is in the bundle's manifests and not disabled, and the caller matches the anchor in deployment config: owner ID, policy repository ID, workflow ref, the environment if set, and the actor_id when set, else a protected ref. Policy rules are not needed.",
       "guard": {
         "threat": "Any workflow or repository starts an onboarding",
         "control": "Anchor on IDs, workflow and environment or actor_id in deployment config",

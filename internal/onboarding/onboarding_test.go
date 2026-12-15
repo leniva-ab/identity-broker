@@ -297,11 +297,20 @@ func TestAnchorMismatch(t *testing.T) {
 			t.Fatalf("owner admin on unprotected ref: %v", be)
 		}
 		_, be := f.start("release", false, unprotected("43"))
-		if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Matcher != "anchor_protection" {
+		if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Matcher != "anchor_actor" {
 			t.Fatalf("other actor on unprotected ref: %+v", be)
 		}
-		if _, be := f.start("release", false, func(c map[string]any) { c["actor_id"] = "43" }); be != nil {
-			t.Fatalf("other actor on protected ref: %v", be)
+		_, be = f.start("release", false, func(c map[string]any) { c["actor_id"] = "43" })
+		if be == nil || be.Matcher != "anchor_actor" {
+			t.Fatalf("other actor on protected ref: %+v", be)
+		}
+	})
+
+	t.Run("environment anchor any actor on protected ref", func(t *testing.T) {
+		f := newFx(t)
+		f.emptySlot("release")
+		if _, be := f.start("release", false, func(c map[string]any) { c["actor_id"] = "99" }); be != nil {
+			t.Fatalf("protected ref: %v", be)
 		}
 	})
 
