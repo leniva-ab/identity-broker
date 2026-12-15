@@ -290,12 +290,27 @@ func TestAnchorMismatch(t *testing.T) {
 		f.emptySlot("release")
 		f.cfg.Owners[0].Onboarding = config.Anchor{WorkflowRef: anchorWF, ActorID: 42}
 		f.build()
-		if _, be := f.start("release", false, func(c map[string]any) { c["environment"] = "whatever" }); be != nil {
-			t.Fatalf("matching actor: %v", be)
+		unprotected := func(actor string) func(map[string]any) {
+			return func(c map[string]any) { c["ref_protected"] = "false"; c["actor_id"] = actor }
 		}
-		_, be := f.start("release", false, func(c map[string]any) { c["actor_id"] = "43" })
-		if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Matcher != "anchor" {
-			t.Fatalf("wrong actor: %+v", be)
+		if _, be := f.start("release", false, unprotected("42")); be != nil {
+			t.Fatalf("owner admin on unprotected ref: %v", be)
+		}
+		_, be := f.start("release", false, unprotected("43"))
+		if be == nil || be.Reason != core.ReasonNoMatchingRule || be.Matcher != "anchor_protection" {
+			t.Fatalf("other actor on unprotected ref: %+v", be)
+		}
+		if _, be := f.start("release", false, func(c map[string]any) { c["actor_id"] = "43" }); be != nil {
+			t.Fatalf("other actor on protected ref: %v", be)
+		}
+	})
+
+	t.Run("environment anchor needs protection", func(t *testing.T) {
+		f := newFx(t)
+		f.emptySlot("release")
+		_, be := f.start("release", false, func(c map[string]any) { c["ref_protected"] = "false" })
+		if be == nil || be.Matcher != "anchor_protection" {
+			t.Fatalf("unprotected ref: %+v", be)
 		}
 	})
 }
@@ -479,6 +494,9 @@ func TestPromoteChecksAnchor(t *testing.T) {
 	f.emptySlot("release")
 	if be := f.svc.Promote(context.Background(), f.iss.Sign(f.claims(func(c map[string]any) { c["environment"] = "other" })), "release"); be == nil || be.Reason != core.ReasonNoMatchingRule || be.AuditID == "" {
 		t.Fatalf("wrong anchor: %+v", be)
+	}
+	if be := f.svc.Promote(context.Background(), f.iss.Sign(f.claims(func(c map[string]any) { c["ref_protected"] = "false" })), "release"); be == nil || be.Matcher != "anchor_protection" {
+		t.Fatalf("unprotected promote: %+v", be)
 	}
 	if be := f.promote("nope"); be == nil || be.Reason != core.ReasonUnknownRole {
 		t.Fatalf("unknown role: %+v", be)

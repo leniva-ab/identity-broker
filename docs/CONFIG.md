@@ -42,7 +42,7 @@ All URLs must be `https`. Only `cloud: local` also accepts `http` on `127.0.0.1`
 | `bundle_sha256` | yes | 64 lowercase hex characters. The broker refuses a bundle whose hash differs. |
 | `onboarding.workflow_ref` | yes | The `job_workflow_ref` that may start onboarding. |
 | `onboarding.environment` | one of | The environment the onboarding job must run in. |
-| `onboarding.actor_id` | one of | The actor ID, for plans without environment reviewers (free personal accounts). |
+| `onboarding.actor_id` | one of | The owner admin's actor ID, for plans without environment reviewers (free personal accounts). The run must be on a protected ref or have this actor ID, so set it even with an environment when the ref may be unprotected. |
 
 ### `gcp`
 

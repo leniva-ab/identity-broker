@@ -139,9 +139,9 @@ func (s *Service) authorize(ctx context.Context, rawOIDC, role string) (caller, 
 	if s.d.Config.RoleDisabled(role) {
 		return deny(core.Deny(400, core.ReasonRoleDisabled))
 	}
-	if !anchorMatches(oc, claims) {
+	if matcher := anchorMatches(oc, claims); matcher != "" {
 		be := core.Deny(403, core.ReasonNoMatchingRule)
-		be.Matcher = "anchor"
+		be.Matcher = matcher
 		return deny(be)
 	}
 
@@ -292,15 +292,21 @@ func (s *Service) Promote(ctx context.Context, rawOIDC, role string) *core.Broke
 	return nil
 }
 
-func anchorMatches(oc config.OwnerConfig, c core.Claims) bool {
+// anchorMatches returns "" when the claims satisfy the owner's anchor, else the failed matcher.
+// The ref must also be protected or the actor must be the owner admin: the policy repo's main
+// cannot be protected on GitHub Free, so any writer could otherwise start an onboarding.
+func anchorMatches(oc config.OwnerConfig, c core.Claims) string {
 	a := oc.Onboarding
 	if c.RepositoryID != oc.PolicyRepositoryID || a.WorkflowRef == "" || c.JobWorkflowRef != a.WorkflowRef {
-		return false
+		return "anchor"
 	}
-	if a.Environment != "" {
-		return c.Environment == a.Environment
+	if a.Environment != "" && c.Environment != a.Environment {
+		return "anchor"
 	}
-	return a.ActorID != 0 && c.ActorID == a.ActorID
+	if !c.RefProtected && (a.ActorID == 0 || c.ActorID != a.ActorID) {
+		return "anchor_protection"
+	}
+	return ""
 }
 
 // chooseKeyRef picks the custody slot the App's key will be imported into. A rotation uses

@@ -224,7 +224,7 @@ Adding a role needs no Go code: add manifest, rules and tests, release the bundl
 
 ## 7. App onboarding
 
-The anchor is deployment config, not policy: owner ID, policy repository ID, onboarding workflow ref, and either an environment with required reviewers or, where the plan has none (free personal accounts), `actor_id` equal to the owner ID.
+The anchor is deployment config, not policy: owner ID, policy repository ID, onboarding workflow ref, and either an environment with required reviewers or, where the plan has none (free personal accounts), `actor_id` equal to the owner ID. The run must also be on a protected ref or started by the anchor's `actor_id` (the owner admin); the anchor therefore needs an `actor_id` or an `environment`. A private policy repository's `main` cannot be protected on GitHub Free, so without this any writer of `main` could start an onboarding. A failure is `403 NO_MATCHING_RULE` with matcher `anchor` (repository, workflow, environment) or `anchor_protection` (unprotected ref and another actor).
 
 1. An owner admin runs `onboard.yml` in the policy repository. It calls `POST /v1/apps/onboarding` with its OIDC token and the role.
 2. The broker, in onboarding mode, checks the anchor, checks the (owner, role) key exists and is empty (GCP: no enabled version; AWS: `PendingImport`), saves a single-use `state` (10 minutes) and returns a one-time URL. A registered role returns `409 ALREADY_ONBOARDED` unless `rotate: true`. A role name outside §6 and a `jti` over 256 bytes are refused before the replay store is touched.

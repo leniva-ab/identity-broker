@@ -504,7 +504,7 @@ func (e *env) start(role string) (string, res) {
 	e.t.Helper()
 	tok := e.tok(map[string]any{
 		"repository_id": strconv.FormatInt(policyRepo, 10), "repository": "leniva-ab/identity-broker-policy",
-		"job_workflow_ref": wfOnboard, "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
+		"job_workflow_ref": wfOnboard, "ref_protected": "true", "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
 	}, nil)
 	body, _ := json.Marshal(map[string]any{"role": role})
 	r := e.do("POST", e.onb.URL+"/v1/apps/onboarding", map[string]string{"Authorization": "Bearer " + tok}, body)

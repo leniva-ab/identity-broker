@@ -206,7 +206,7 @@ func (s *stack) onboard(t *testing.T, role string, a appCreds, bundle *policy.Bu
 
 	startTok := s.tok(t, map[string]any{
 		"repository_id": strconv.FormatInt(policyRepo, 10), "repository": "leniva-ab/identity-broker-policy",
-		"job_workflow_ref": wfOnboard, "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
+		"job_workflow_ref": wfOnboard, "ref_protected": "true", "environment": "onboarding", "ref": "refs/heads/main", "event_name": "workflow_dispatch",
 	}, nil)
 	body, _ := json.Marshal(map[string]any{"role": role})
 	start := s.do(t, "POST", s.onboarding+"/v1/apps/onboarding", map[string]string{"Authorization": "Bearer " + startTok}, body)
@@ -371,7 +371,7 @@ func runCompose(t *testing.T, cloud string) {
 		// A second onboarding of a registered role is refused, which proves the registration
 		// reached the shared store.
 		tok := s.tok(t, map[string]any{
-			"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
+			"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "ref_protected": "true", "environment": "onboarding",
 			"ref": "refs/heads/main", "event_name": "workflow_dispatch",
 		}, nil)
 		b, _ := json.Marshal(map[string]any{"role": "reader"})

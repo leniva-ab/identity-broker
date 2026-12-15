@@ -240,12 +240,12 @@ func runAdversarial(t *testing.T, fl map[string]flows.Flow) {
 			const newApp = int64(777001)
 			e.gh.TrustAppKey(newApp, &key.PublicKey)
 			head := map[string]string{"Authorization": "Bearer " + e.tok(map[string]any{
-				"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
+				"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "ref_protected": "true", "environment": "onboarding",
 				"ref": "refs/heads/main", "event_name": "workflow_dispatch",
 			}, nil)}
 			post := func(body string) res {
 				head["Authorization"] = "Bearer " + e.tok(map[string]any{
-					"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "environment": "onboarding",
+					"repository_id": strconv.FormatInt(policyRepo, 10), "job_workflow_ref": wfOnboard, "ref_protected": "true", "environment": "onboarding",
 					"ref": "refs/heads/main", "event_name": "workflow_dispatch",
 				}, nil)
 				return e.do("POST", e.onb.URL+"/v1/apps/onboarding", head, []byte(body))
